@@ -208,15 +208,40 @@ Jobs live in `data/scrna/<id>/` (`job.json`, `samples.csv`, `config.yaml`, `cons
 
 ## Shared by every kind of data
 
+### The chat panel (Copilot)
+
+A chat docked on the right of every page (a bottom sheet on phones; » hides it). A dropdown at its top chooses the
+model: **Ollama** (the open-weight model on this computer; nothing leaves it) or **Claude** (Anthropic API; needs the
+key in Settings, as the ⓘ next to it says). Each conversation starts with example questions for the page. What it does
+depends on the page (`frontend/src/components/Copilot.tsx`, `backend/app/copilot.py`):
+- setup pages (bulk and single-cell): the setup assistant, which fills in the setup card; nothing runs until you approve;
+- a bulk analysis: Claude's analysis agent (plots, tables, slides, reruns), or the open-weight model answering from the
+  run's result files (`/api/runs/<id>/copilot`), with the code bank's sample checks as the only source of sample findings;
+- a single-cell analysis: the single-cell chat with either model, with its cell-type, ranking and sample guardrails;
+- every other page: a site guide that answers questions and offers buttons that open a page or start an example
+  (only from a fixed list).
+
 ### Interactive figures
 
 Every figure the code bank draws has an interactive version on the site, built from the table the figure was drawn
 from (`backend/app/figspecs.py`, `GET .../figspec/<figure path>`): bar charts, heatmaps, box plots, density curves,
-dot plots and scatter plots (volcano, MA, PCA, UMAP, dPSI, RRHO, ...), with hover for the numbers behind each mark,
-drag to zoom, click to label, legends that hide a group, and "Save view (PNG)". Each figure card has a toggle to the
-code bank's own figure and a PNG download for papers. Figures drawn from R objects (DESeq2 dispersion fit, single-cell
-marker dot plot and per-cell QC) stay images. Results tables sort by any column. Frontend:
-`frontend/src/components/Chart.tsx`, `Scatter.tsx`, `FigureCard.tsx`, `InteractivePlots.tsx`, `SortTable.tsx`.
+dot plots and scatter plots (volcano, MA, PCA, UMAP, dPSI, RRHO, dispersion, ...), with hover for the numbers behind
+each mark, drag to zoom, click to label, legends that hide a group, and "Save view (PNG)". Each figure card has a
+toggle to the code bank's own figure and a PNG download for papers. Since code bank v0.9.0 this includes the DESeq2
+dispersion fit, the single-cell marker dot plot and the per-cell QC plots.
+
+The site also draws figures the code bank does not (`GET /api/runs/<id>/viz/<name>`, `GET /api/sc/jobs/<id>/viz/<name>`),
+some for a gene or gene set the user picks:
+- **Bulk:** gene explorer (a gene's normalised counts per sample; click a row of the gene table), sample correlation,
+  the genes that drive the PCA, GSEA running score for any significant pathway, pathways and their genes, and a heatmap
+  of your own genes.
+- **Single-cell:** gene explorer (any gene on the UMAP and per cell type and group, from the code bank's sparse
+  expression export), cell-type shares by group, volcano plots of every cell type side by side, and samples on a
+  pseudobulk PCA per cell type.
+
+Results tables sort by any column. Frontend: `frontend/src/components/Chart.tsx`, `Scatter.tsx`, `FigureCard.tsx`,
+`InteractivePlots.tsx`, `SortTable.tsx`. Runs made with an earlier code bank keep their images and say when the data
+for a new figure is missing.
 
 ### Running on Ada (Apptainer)
 
