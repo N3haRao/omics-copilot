@@ -16,8 +16,7 @@ from app.config import settings
 from tests.test_singlecell import env, fake_finished  # noqa: F401  (fixture)
 
 # Figures drawn from R objects, with no table to redraw them from: these stay images
-PNG_ONLY = {"04_differential_expression/dispersion_plot.png", "SC06_markers/markers_dotplot.png",
-            "SC02_cell_qc/qc_violins.png", "SC02_cell_qc/qc_scatter.png"}
+PNG_ONLY: set[str] = set()   # since code bank v0.9.0 every figure has its table
 
 
 def test_every_code_bank_figure_is_interactive_or_listed_as_image_only():
@@ -133,7 +132,8 @@ def test_pathways_only_significant_sets(run):
 
 def test_spec_never_raises(run, tmp_path):
     assert F.spec(run, "../x.png")["spec"] is None
-    assert "no interactive version" in F.spec(run, "04_differential_expression/dispersion_plot.png")["reason"]
+    assert "no interactive version" in F.spec(run, "99_other/some_figure.png")["reason"]
+    assert "not in the results" in F.spec(run, "04_differential_expression/dispersion_plot.png")["reason"]   # older code bank
     assert "not in the results" in F.spec(tmp_path, "02_qc/library_sizes.png")["reason"]
     (run / "02_qc" / "qc_metrics.csv").write_text("nonsense\n1\n")
     assert "Could not read" in F.spec(run, "02_qc/library_sizes.png")["reason"]
@@ -223,3 +223,98 @@ def test_real_module_outputs(module):
             assert r["spec"] is not None, (rel, r.get("reason"))
             checked += 1
     assert checked
+
+
+# ---- code bank v0.9.0 tables: the former images and the new figures ---------------------------------------------
+def _v09_bulk(run):
+    import pandas as pd
+    de = pd.read_csv(run / "04_differential_expression" / "de_results_all.csv", dtype={"gene_id": str})
+    (run / "04_differential_expression" / "dispersions.csv").write_text(
+        "gene_id,baseMean,dispersion_gene,dispersion_fit,dispersion_final,outlier\n" +
+        "".join(f"{g},{100 + i},{0.05 + i / 1000},{0.06},{0.055},{'TRUE' if i == 3 else 'FALSE'}\n" for i, g in enumerate(de["gene_id"])))
+    samples = [f"S{i}" for i in range(1, 7)]
+    (run / "04_differential_expression" / "normalized_counts.csv").write_text(
+        "gene_id,gene_symbol," + ",".join(samples) + "\n" + "".join(
+            f"{g},{s},{','.join(str(10 + i + (50 if j % 2 else 0)) for j in range(6))}\n" for i, (g, s) in enumerate(zip(de["gene_id"], de["gene_symbol"].fillna("")))))
+    cm = np.corrcoef(np.random.default_rng(1).normal(size=(6, 50)))
+    (run / "03_exploratory" / "sample_correlation.csv").write_text(
+        "sample_id," + ",".join(samples) + "\n" + "".join(f"{s}," + ",".join(f"{v:.4f}" for v in r) + "\n" for s, r in zip(samples, cm)))
+    (run / "03_exploratory" / "pca_loadings.csv").write_text("PC,rank,gene_id,loading\n" + "".join(
+        f"PC{k},{i + 1},{de['gene_id'].iloc[i]},{(-1) ** i * (1 - i / 40):.3f}\n" for k in (1, 2) for i in range(30)))
+    (run / "06_enrichment" / "gsea_ranks.csv").write_text("gene,stat\n" + "".join(f"SYM{i},{20 - i * 0.2:.2f}\n" for i in range(180)))
+    (run / "06_enrichment" / "H" / "gene_sets_significant.json").write_text(json.dumps(
+        {"HALLMARK_INTERFERON_ALPHA_RESPONSE": [f"SYM{i}" for i in range(0, 20)], "HALLMARK_E2F_TARGETS": "SYM170"}))
+
+
+def test_bulk_former_images_and_new_figures(run):
+    _v09_bulk(run)
+    d = F.spec(run, "04_differential_expression/dispersion_plot.png")["spec"]
+    assert d["type"] == "scatter" and [g["name"] for g in d["groups"]][:2] == ["final (shrunken)", "outlier (gene-wise kept)"]
+    g = F.viz("bulk", run, "gene_counts", {"gene": "sym3"})["spec"]
+    assert g["type"] == "box" and g["categories"] == ["ctrl", "trt"] and len(g["points"]) == 6
+    assert {p["label"] for p in g["points"] if p["category"] == 1} == {"S2", "S4", "S6"}
+    assert F.viz("bulk", run, "gene_counts", {"gene": "nope"})["spec"]["type"] == "message"
+    c = F.viz("bulk", run, "sample_correlation", {})["spec"]
+    assert c["type"] == "heatmap" and sorted(c["rows"]) == sorted(c["cols"]) and all(abs(c["values"][i][i] - 1) < 1e-6 for i in range(6))
+    lo = F.viz("bulk", run, "pca_loadings", {})["spec"]
+    assert lo["type"] == "panels" and len(lo["panels"]) == 2 and lo["panels"][0]["spec"]["categories"][0] == "SYM0"
+    r = F.viz("bulk", run, "gsea_running", {"folder": "H", "pathway": "HALLMARK_INTERFERON_ALPHA_RESPONSE"})["spec"]
+    assert r["type"] == "line" and r["rug"] == list(range(1, 21)) and abs(max(r["series"][0]["y"]) - 1) < 0.01   # all hits first: ES = 1
+    assert F.viz("bulk", run, "gsea_running", {"folder": "../H", "pathway": "X"})["spec"]["type"] == "message"   # path refused
+    ph = F.viz("bulk", run, "pathway_genes", {"folder": "H", "kind": "gsea"})["spec"]
+    assert ph["type"] == "heatmap" and len(ph["rows"]) == 2
+    h = F.viz("bulk", run, "custom_heatmap", {"genes": "SYM1, SYM2 sym3 NOPE"})["spec"]
+    assert h["rows"] and sorted(h["rows"]) == ["SYM1", "SYM2", "SYM3"] and "NOPE" in h["note"]
+    assert F.viz("bulk", run, "no_such", {})["reason"] == "Unknown figure."
+
+
+def test_single_cell_v09(env):  # noqa: F811
+    import gzip as gz
+    import numpy as np
+    from app import plots
+    jid = fake_finished(env)
+    rd = singlecell.run_dir(singlecell._job_dir(jid))
+    for s in ("SC05_clusters", "SC06_markers", "SC08_composition", "SC04_normalise_integrate"):
+        (rd / s).mkdir(exist_ok=True)
+    cells = [f"c{i}" for i in range(40)]
+    with gz.open(rd / "SC05_clusters" / "cells.csv.gz", "wt") as f:
+        f.write("cell,sample,group,cluster,UMAP_1,UMAP_2\n" + "".join(
+            f"{c},d{i % 2 + 1}_{'ctrl' if i % 4 < 2 else 'stim'},{'ctrl' if i % 4 < 2 else 'stim'},{1 if i < 20 else 2},{i},{-i}\n" for i, c in enumerate(cells)))
+    with gz.open(rd / "SC02_cell_qc" / "cells_qc.csv.gz", "wt") as f:
+        f.write("cell,sample,n_counts,n_genes,percent_mt,kept,removed_for\n" + "".join(
+            f"x{i},d1_ctrl,{1000 + i},{500 + i},{i % 7},{'TRUE' if i % 5 else 'FALSE'},{'' if i % 5 else 'few genes'}\n" for i in range(50)))
+    (rd / "SC06_markers" / "markers_dotplot.csv").write_text("gene,cluster,avg_exp,avg_exp_scaled,pct_exp\nISG15,1,3,1.2,80\nISG15,2,0.1,-1.2,5\nMS4A1,1,0.1,-1,2\nMS4A1,2,2,1,70\n")
+    ed = rd / "SC06_markers" / "expression"; ed.mkdir()
+    (ed / "genes.txt").write_text("ISG15\nMS4A1\n"); (ed / "cells.txt").write_text("\n".join(cells) + "\n")
+    # ISG15 in the first 10 cells (value = index), MS4A1 in cells 20-29
+    ip = np.array([0, 10, 20], dtype="<i4"); ind = np.array(list(range(10)) + list(range(20, 30)), dtype="<i4")
+    dat = np.array([float(i) for i in range(10)] + [2.0] * 10, dtype="<f4")
+    ip.tofile(ed / "indptr.bin"); ind.tofile(ed / "indices.bin"); dat.tofile(ed / "data.bin")
+    plots._cells.cache_clear(); plots._expression.cache_clear()
+    ex = plots.expression(rd)
+    assert ex.find("isg15") == "ISG15" and list(ex.values("ISG15")[:10]) == list(range(10)) and ex.values("ISG15")[10:].sum() == 0
+    u = F.viz("sc", rd, "gene_umap", {"gene": "isg15"})["spec"]
+    assert u["type"] == "scatter" and u["colorValues"][:3] == [0.0, 1.0, 2.0] and "22% of cells" in u["groups"][0]["name"]   # cell 0 has value 0
+    v = F.viz("sc", rd, "gene_violin", {"gene": "MS4A1"})["spec"]
+    assert v["type"] == "box" and v["categories"][0].startswith("B cells") and v["notes"][0].startswith("60% of 10 cells")   # B cells, ctrl: 6 of 10 express it
+    assert F.viz("sc", rd, "gene_umap", {"gene": "NOPE"})["spec"]["type"] == "message"
+    dp = F.spec(rd, "SC06_markers/markers_dotplot.png")["spec"]
+    assert dp["type"] == "dotgrid" and dp["rows"] == ["1 · Monocytes", "2 · B cells"] and dp["size"][0] == [80.0, 2.0]
+    qv = F.spec(rd, "SC02_cell_qc/qc_violins.png")["spec"]
+    assert qv["type"] == "panels" and len(qv["panels"][1]["spec"]["points"]) == 10
+    qs = F.spec(rd, "SC02_cell_qc/qc_scatter.png")["spec"]
+    assert qs["group"].count(1) == 10 and len(qs["colorValues"]) == 50
+    (rd / "SC08_composition" / "proportions.csv").write_text("sample_id,group,Monocytes,B cells\nd1_ctrl,ctrl,0.6,0.4\nd1_stim,stim,0.7,0.3\nd2_ctrl,ctrl,0.5,0.5\nd2_stim,stim,0.8,0.2\n")
+    pbx = F.viz("sc", rd, "proportions_box", {})["spec"]
+    assert pbx["categories"][0] == "Monocytes · ctrl" and len(pbx["points"]) == 8
+    (rd / "SC09_pseudobulk_de" / "pseudobulk_pca.csv").write_text("cell_type,sample_id,group,PC1,PC2,pct_PC1,pct_PC2\n" + "".join(
+        f"Monocytes,{s},{s.split('_')[1]},{i},{-i},60,20\n" for i, s in enumerate(["d1_ctrl", "d1_stim", "d2_ctrl", "d2_stim"])))
+    pp = F.viz("sc", rd, "pseudobulk_pca", {})["spec"]
+    assert pp["type"] == "scatter" and len(pp["labelled"]) == 4
+    vg = F.viz("sc", rd, "volcano_grid", {})["spec"]
+    assert vg["type"] == "grid" and [i["name"] for i in vg["items"]] == ["Monocytes", "B cells"]
+    from app.main import app
+    with TestClient(app) as cl:
+        r = cl.get(f"/api/sc/jobs/{jid}/viz/gene_umap", params={"gene": "ISG15"})
+        assert r.status_code == 200 and r.json()["spec"]["type"] == "scatter"
+        assert cl.get("/api/sc/jobs/nope/viz/gene_umap").status_code == 404
