@@ -15,7 +15,8 @@ const SUGGESTIONS = [
 ];
 const IMAGE = /\.(png|jpe?g|gif|svg|webp)$/i;
 
-export default function ChatTab({ job }: { job: Job }) {
+/** Claude's analysis agent for a bulk run. `compact`: drawn inside the chat panel on the right. */
+export default function ChatTab({ job, compact = false }: { job: Job; compact?: boolean }) {
   const navigate = useNavigate();
   const [status, setStatus] = useState<{ configured: boolean; model: string; detail: string } | null>(null);
   const [chats, setChats] = useState<{ id: string; title: string | null; created: string }[]>([]);
@@ -117,6 +118,14 @@ export default function ChatTab({ job }: { job: Job }) {
     }
   }
 
+  if (status && !status.configured && compact) {
+    return (
+      <div className="copilot-embed">
+        <Notice kind="warning">To use Claude, add your Claude API key on the Settings page, or switch to Ollama at the top of this chat.</Notice>
+        <Link className="button" to="/settings">Add a key in Settings</Link>
+      </div>
+    );
+  }
   if (status && !status.configured) {
     return (
       <section className="card">
@@ -124,6 +133,37 @@ export default function ChatTab({ job }: { job: Job }) {
         <Notice kind="warning">The chat needs an Anthropic API key.</Notice>
         <Link className="button" to="/settings">Add a key in Settings</Link>
       </section>
+    );
+  }
+
+  if (compact) {
+    return (
+      <div className="copilot-embed-wrap">
+        <div className="copilot-log">
+          {items.length === 0 && (
+            <div className="copilot-hello">
+              <p><strong>Hi! Ask me about this analysis.</strong> I can also make plots, tables and slides with the code bank's methods.</p>
+              <p className="muted small" style={{ margin: "0 0 6px" }}>Try asking:</p>
+              <div className="copilot-examples">
+                {[SUGGESTIONS[0], SUGGESTIONS[3], SUGGESTIONS[5]].map((s) => <button key={s} type="button" className="example" onClick={() => send(s)} disabled={busy}>{s}</button>)}
+              </div>
+            </div>
+          )}
+          {items.map((it, i) => <Item key={i} item={it} jobId={job.id} convId={convId} onRerun={startRerun} />)}
+          {busy && (thinking || items[items.length - 1]?.role === "user") && <div className="bubble assistant muted"><span className="spinner" /> Thinking…</div>}
+          <div ref={bottom} />
+        </div>
+        {error && <Notice kind="fail">{error}</Notice>}
+        <div className="copilot-input">
+          <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} rows={2}
+            placeholder="Ask a question, or ask for a plot, a table or slides… (Enter to send)" disabled={busy} aria-label="Message" />
+          <button type="button" onClick={() => send(input)} disabled={busy || !input.trim()} aria-label="Send">➤</button>
+        </div>
+        <p className="copilot-foot muted">
+          Claude (Anthropic API): this run's results are sent to Anthropic. Only the code bank's methods are used; its own
+          analyses are marked as custom. {items.length > 0 && <button type="button" className="link small" disabled={busy} onClick={newChat}>New conversation</button>}
+        </p>
+      </div>
     );
   }
 
