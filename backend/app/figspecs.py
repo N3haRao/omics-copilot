@@ -1002,6 +1002,125 @@ def sc_pca_elbow(rd: Path, rel: str):
             "yLabel": "% of variance", "compact": True, "note": f"The {len(v)} components used for clustering and the UMAP."}
 
 
+# ---- code bank v0.9.0 tables: the figures that were images before ------------------------------------------------
+def dispersion_plot(run: Path, rel: str):
+    d = _csv(run / "04_differential_expression" / "dispersions.csv", dtype={"gene_id": str})
+    if d is None or not len(d):
+        return None
+    de = _de(run)
+    sym = dict(zip(de["gene_id"].astype(str), _names(de))) if de is not None else {}
+    d = d[_num(d["baseMean"]) > 0]
+    x = np.log10(_num(d["baseMean"]))
+    out = _truthy(d["outlier"]) if "outlier" in d else pd.Series(False, index=d.index)
+    parts = []
+    for col, grp in (("dispersion_gene", "gene-wise estimate"), ("dispersion_fit", "fitted trend"), ("dispersion_final", "final (shrunken)")):
+        v = _num(d[col])
+        parts.append(pd.DataFrame({"x": x, "y": np.log10(v.where(v > 0)), "g": grp, "gene_id": d["gene_id"].astype(str),
+                                   "mean": d["baseMean"], "disp": v}))
+    parts[2].loc[out.values, "g"] = "outlier (gene-wise kept)"
+    fit = parts[1].sort_values("x")                     # a smooth curve: 600 points draw it
+    parts[1] = fit.iloc[np.linspace(0, len(fit) - 1, min(600, len(fit))).astype(int)]
+    long = pd.concat(parts, ignore_index=True)
+    long["name"] = long["gene_id"].map(sym).fillna(long["gene_id"])
+    groups = [("final (shrunken)", "final (shrunken)", DOWN), ("outlier (gene-wise kept)", "outlier (gene-wise kept)", "#e69f00"),
+              ("fitted trend", "fitted trend", UP), ("gene-wise estimate", "gene-wise estimate", GREY)]
+    return scatter(long, "x", "y", groups, "g", label=long["name"], fields=[("mean count", "mean"), ("dispersion", "disp")],
+                   xLabel="log10 mean of normalised counts", yLabel="log10 dispersion", radius=1.6,
+                   note="DESeq2 shrinks each gene's dispersion (grey) towards the fitted trend (orange); the final values (blue) are "
+                        "used in the test. Genes far above the trend keep their own estimate (outliers).")
+
+
+def _cluster_names(rd: Path) -> dict:
+    t = _csv(rd / "SC07_cell_types" / "cell_types_per_cluster.csv", dtype={"cluster": str})
+    return dict(zip(t["cluster"].astype(str), t["cell_type"].astype(str))) if t is not None else {}
+
+
+def sc_markers_dotplot(rd: Path, rel: str):
+    d = _csv(rd / "SC06_markers" / "markers_dotplot.csv", dtype={"cluster": str, "gene": str})
+    if d is None or not len(d):
+        return None
+    names = _cluster_names(rd)
+    genes = list(dict.fromkeys(d["gene"]))
+    clusters = sorted(dict.fromkeys(d["cluster"]), key=lambda c: (len(c), c))
+    piv = lambda col: d.pivot_table(index="cluster", columns="gene", values=col, aggfunc="first").reindex(index=clusters, columns=genes)  # noqa: E731
+    pct, sc, avg = piv("pct_exp"), piv("avg_exp_scaled"), piv("avg_exp")
+    return {"type": "dotgrid", "rows": [f"{c} · {names.get(c, '')}".rstrip(" ·") for c in clusters], "cols": genes,
+            "size": [[_r(v, 3) for v in r] for r in pct.to_numpy()], "color": [[_r(v, 3) for v in r] for r in sc.to_numpy()],
+            "text": [[f"average expression {_r(a, 3)}" for a in r] for r in avg.to_numpy()],
+            "sizeLabel": "% of cells expressing", "colorLabel": "average expression (scaled across clusters)",
+            "xLabel": "marker genes (top 3 per cluster)", "yLabel": "cluster · cell type"}
+
+
+def _cells_qc(rd: Path):
+    return _csv(rd / "SC02_cell_qc" / "cells_qc.csv.gz", dtype={"sample": str})
+
+
+def _box_stats(v: np.ndarray) -> dict:
+    q1, med, q3 = np.percentile(v, [25, 50, 75])
+    iqr = q3 - q1
+    inside = v[(v >= q1 - 1.5 * iqr) & (v <= q3 + 1.5 * iqr)]
+    return {"min": _r(inside.min()), "q1": _r(q1), "median": _r(med), "q3": _r(q3), "max": _r(inside.max()), "n": int(len(v))}
+
+
+def sc_qc_violins(rd: Path, rel: str):
+    c = _cells_qc(rd)
+    if c is None or not len(c):
+        return None
+    th = _csv(rd / "SC02_cell_qc" / "qc_thresholds.csv", dtype={"sample_id": str})
+    thr = th.set_index("sample_id").to_dict("index") if th is not None and "sample_id" in th else {}
+    samples = sorted(c["sample"].unique())
+    rng = np.random.default_rng(1)
+    items = []
+    for col, title, key in (("n_counts", "log10 UMIs per cell", ("min_counts", None)), ("n_genes", "genes per cell", ("min_genes", "max_genes")),
+                            ("percent_mt", "% mitochondrial UMIs", (None, "max_mito_pct"))):
+        stats, points, notes = [], [], []
+        for i, smp in enumerate(samples):
+            sub = c[c["sample"] == smp]
+            v = _num(sub[col]).dropna().to_numpy()
+            if col == "n_counts":
+                v = np.log10(np.clip(v, 1, None))
+            stats.append(_box_stats(v) if len(v) else None)
+            gone = sub[~_truthy(sub["kept"])]
+            if len(gone) > 150:
+                gone = gone.iloc[rng.choice(len(gone), 150, replace=False)]
+            gy = np.log10(np.clip(_num(gone[col]), 1, None)) if col == "n_counts" else _num(gone[col])
+            points += [{"category": i, "y": _r(y), "label": f"removed: {why}"} for y, why in zip(gy, gone["removed_for"].fillna(""))]
+            t = thr.get(smp, {})
+            lim = [f"{lbl} {t[k]:g}" for lbl, k in (("min", key[0]), ("max", key[1])) if k and isinstance(t.get(k), (int, float)) and np.isfinite(t.get(k))]
+            notes.append(f"limits: {', '.join(lim)}" if lim else "")
+        items.append((title, {"type": "box", "categories": samples, "stats": stats, "points": points, "notes": notes, "yLabel": title}))
+    return panels("Measure", items, note="Boxes: every cell before QC; points: cells removed (up to 150 per sample). Limits per sample in the tooltip.")
+
+
+def sc_qc_scatter(rd: Path, rel: str):
+    c = _cells_qc(rd)
+    if c is None or not len(c):
+        return None
+    if len(c) > MAX_POINTS:
+        c = c.sample(MAX_POINTS, random_state=1)
+    kept = _truthy(c["kept"])
+    return {"type": "scatter", "x": [_r(v) for v in np.log10(_num(c["n_counts"]).clip(lower=1))],
+            "y": [_r(v) for v in np.log10(_num(c["n_genes"]).clip(lower=1))],
+            "group": [0 if k else 1 for k in kept], "groups": [{"name": "kept"}, {"name": "removed"}],
+            "colorValues": [_r(v, 3) for v in _num(c["percent_mt"])], "colorLabel": "% mitochondrial",
+            "fields": [{"name": "sample", "values": c["sample"].astype(str).tolist()},
+                       {"name": "UMIs", "values": [int(v) for v in c["n_counts"]]}, {"name": "genes", "values": [int(v) for v in c["n_genes"]]},
+                       {"name": "% mito", "values": [_r(v, 3) for v in c["percent_mt"]]},
+                       {"name": "removed for", "values": c["removed_for"].fillna("").astype(str).tolist()}],
+            "xLabel": "log10 UMIs per cell", "yLabel": "log10 genes per cell", "radius": 1.6, "noBackground": True,
+            "note": "Each dot is a cell before QC, coloured by % mitochondrial UMIs. Hide 'kept' or 'removed' in the legend."}
+
+
+def sc_pca_elbow2(rd: Path, rel: str):
+    v = _csv(rd / "SC04_normalise_integrate" / "pca_variance.csv")
+    if v is None or not len(v):
+        return sc_pca_elbow(rd, rel)
+    used = _truthy(v["used"]) if "used" in v else pd.Series(True, index=v.index)
+    return {"type": "bar", "categories": v["PC"].astype(str).tolist(), "series": [{"name": "% of variance", "values": [_r(x) for x in v["percent_variance"]]}],
+            "categoryColors": ["#0072b2" if u else GREY for u in used], "compact": True, "yLabel": "% of variance",
+            "legendItems": [{"name": "used for clusters and UMAP", "color": "#0072b2"}, {"name": "not used", "color": GREY}]}
+
+
 # ---- registry ------------------------------------------------------------------------------------------------
 BUILDERS: list[tuple[str, Callable]] = [
     (r"^02_qc/library_sizes\.png$", library_sizes),
@@ -1046,7 +1165,11 @@ BUILDERS: list[tuple[str, Callable]] = [
     (r"^SC09_pseudobulk_de/de_genes_per_cell_type\.png$", sc_de_genes),
     (r"^SC09_pseudobulk_de/top_genes_heatmap\.png$", sc_top_genes_heatmap),
     (r"^SC03_doublets/doublet_rates\.png$", sc_doublets),
-    (r"^SC04_normalise_integrate/pca_elbow\.png$", sc_pca_elbow),
+    (r"^SC04_normalise_integrate/pca_elbow\.png$", sc_pca_elbow2),
+    (r"^04_differential_expression/dispersion_plot\.png$", dispersion_plot),
+    (r"^SC06_markers/markers_dotplot\.png$", sc_markers_dotplot),
+    (r"^SC02_cell_qc/qc_violins\.png$", sc_qc_violins),
+    (r"^SC02_cell_qc/qc_scatter\.png$", sc_qc_scatter),
 ]
 
 
@@ -1067,3 +1190,338 @@ def spec(base: Path, rel: str) -> dict:
     except Exception as e:  # noqa: BLE001  -- an odd table must not break the page: the image is still there
         return {"spec": None, "reason": f"Could not read the data behind this figure ({type(e).__name__})."}
     return {"spec": clean(s)} if s else {"spec": None, "reason": "The data behind this figure is not in the results."}
+
+
+# ---- New figures (not drawn by the code bank): built on request, some for a gene or gene set the user picks --------
+def _norm_counts(run: Path):
+    p = run / "04_differential_expression" / "normalized_counts.csv"
+    return _cached_csv(str(p), p.stat().st_mtime) if p.exists() else None
+
+
+from functools import lru_cache  # noqa: E402
+
+
+@lru_cache(maxsize=4)
+def _cached_csv(path: str, mtime: float):
+    return pd.read_csv(path, low_memory=False, dtype={"gene_id": str, "gene_symbol": str})
+
+
+def _find_gene(df: pd.DataFrame, gene: str) -> pd.DataFrame:
+    g = gene.strip().lower()
+    hit = df[df["gene_id"].astype(str).str.lower() == g]
+    if not len(hit) and "gene_symbol" in df:
+        hit = df[df["gene_symbol"].astype(str).str.lower() == g]
+    return hit
+
+
+def _sample_groups(run: Path) -> tuple[dict, list[str]]:
+    p = _params(run)
+    meta = _sample_meta(run)
+    cond = p.get("condition")
+    if meta is None or cond not in meta.columns:
+        return {}, []
+    grp = {str(k): str(v) for k, v in meta[cond].items()}
+    order = [str(p.get("reference_level")), str(p.get("test_level"))]
+    order = [o for o in order if o in grp.values()] + sorted(set(grp.values()) - set(order))
+    return grp, order
+
+
+def viz_gene_counts(run: Path, gene: str = ""):
+    nc = _norm_counts(run)
+    if nc is None or not gene.strip():
+        return None
+    hit = _find_gene(nc, gene)
+    if not len(hit):
+        return {"type": "message", "text": f"{gene} is not among the tested genes (it may have too few reads, or another name)."}
+    row = hit.iloc[0]
+    grp, order = _sample_groups(run)
+    samples = [c for c in nc.columns if c not in ("gene_id", "gene_symbol")]
+    vals = {s: float(row[s]) for s in samples}
+    stats, points = [], []
+    for i, g in enumerate(order):
+        v = np.array([vals[s] for s in samples if grp.get(s) == g])
+        stats.append(_box_stats(v) if len(v) else None)
+        points += [{"category": i, "y": _r(vals[s]), "label": s} for s in samples if grp.get(s) == g]
+    de = _de(run)
+    note = ""
+    if de is not None:
+        r = de[de["gene_id"].astype(str) == str(row["gene_id"])]
+        if len(r):
+            r = r.iloc[0]
+            note = f"log2 fold change {_r(r['log2FoldChange'], 3)}, adjusted p {_r(r['padj'], 3)} ({r.get('direction') or 'not significant'})."
+    name = row.get("gene_symbol") if isinstance(row.get("gene_symbol"), str) and row.get("gene_symbol") else row["gene_id"]
+    return {"type": "box", "categories": order, "stats": stats, "points": points, "colorGroups": order,
+            "yLabel": f"{name}: normalised counts", "title": str(name),
+            "note": f"{name} ({row['gene_id']}). Each point is a sample (DESeq2 size-factor normalised counts). {note}"}
+
+
+def viz_sample_correlation(run: Path, **_):
+    c = _csv(run / "03_exploratory" / "sample_correlation.csv", dtype={"sample_id": str})
+    if c is None:
+        return None
+    c = c.set_index(c.columns[0])
+    m = c.apply(pd.to_numeric, errors="coerce").to_numpy()
+    from scipy.cluster.hierarchy import leaves_list, linkage
+    from scipy.spatial.distance import squareform
+    order = [int(i) for i in leaves_list(linkage(squareform(np.clip(1 - m, 0, None), checks=False), "average"))] if len(m) >= 3 else list(range(len(m)))
+    s = [str(c.index[i]) for i in order]
+    m = m[np.ix_(order, order)]
+    return {"type": "heatmap", "rows": s, "cols": s, "values": [[_r(x, 4) for x in r] for r in m], "scale": "sequential",
+            "zLabel": "Pearson correlation (VST, all genes)", "colAnnotations": _annotations(run, s),
+            "note": "Higher = more similar. Samples of the same group should correlate best with each other."}
+
+
+def viz_pca_loadings(run: Path, **_):
+    ld = _csv(run / "03_exploratory" / "pca_loadings.csv", dtype={"gene_id": str})
+    if ld is None:
+        return None
+    de = _de(run)
+    sym = dict(zip(de["gene_id"].astype(str), _names(de))) if de is not None else {}
+    var = _csv(run / "03_exploratory" / "pca_variance.csv")
+    pct = dict(zip(var["PC"], var["percent_variance"])) if var is not None else {}
+    items = []
+    for pc in dict.fromkeys(ld["PC"]):
+        d = ld[ld["PC"] == pc].sort_values("loading", ascending=False)
+        items.append((f"{pc} ({pct.get(pc, '?')}% of variance)", {
+            "type": "bar", "orientation": "h", "categories": [sym.get(g, g) for g in d["gene_id"]],
+            "series": [{"name": "loading", "values": [_r(v) for v in d["loading"]]}],
+            "categoryColors": [UP if v > 0 else DOWN for v in d["loading"]], "xLabel": f"loading on {pc}",
+            "tooltips": [[g] for g in d["gene_id"]]}))
+    return panels("Component", items, note="The 30 genes that weigh most on each component; the sign says which side of the PCA the gene pulls samples to.")
+
+
+def _ranks(run: Path):
+    return _csv(run / "06_enrichment" / "gsea_ranks.csv", dtype={"gene": str})
+
+
+def viz_gsea_running(run: Path, folder: str = "", pathway: str = ""):
+    rk = _ranks(run)
+    sets = _json(run / "06_enrichment" / folder / "gene_sets_significant.json") if folder and "/" not in folder and ".." not in folder else {}
+    if rk is None or not pathway:
+        return None
+    members = sets.get(pathway)
+    if members is None:
+        return {"type": "message", "text": "The gene list for this pathway is not saved (code bank v0.9.0 saves it for significant gene sets)."}
+    members = set([members] if isinstance(members, str) else members)
+    genes = rk["gene"].astype(str).to_numpy()
+    stat = _num(rk["stat"]).to_numpy()
+    hit = np.isin(genes, list(members))
+    n, nh = len(genes), int(hit.sum())
+    if nh == 0 or nh == n:
+        return None
+    w = np.abs(stat) * hit
+    run_es = np.cumsum(np.where(hit, w / w.sum(), -1.0 / (n - nh)))
+    keep = np.unique(np.concatenate([np.linspace(0, n - 1, 1500).astype(int), np.where(hit)[0], [int(np.argmax(np.abs(run_es)))]]))
+    g = _csv(run / "06_enrichment" / folder / "gsea.csv")
+    info = g[g["pathway"] == pathway].iloc[0] if g is not None and (g["pathway"] == pathway).any() else None
+    _, _, test, ref = _de_rule(run)
+    return {"type": "line", "series": [{"name": "running enrichment score", "x": [int(i + 1) for i in keep], "y": [_r(v) for v in run_es[keep]]}],
+            "rug": [int(i + 1) for i in np.where(hit)[0]], "rugLabels": [str(x) for x in genes[hit]], "refLines": [0],
+            "xLabel": f"genes ranked by DESeq2's statistic (left: higher in {test}; right: higher in {ref})", "yLabel": "running enrichment score",
+            "title": _pretty_path(pathway, 80),
+            "note": (f"{_pretty_path(pathway, 80)}: NES {_r(info['NES'], 3)}, adjusted p {_r(info['padj'], 3)}, {nh} of its genes in the ranked list. "
+                     if info is not None else f"{nh} genes of the set in the ranked list. ")
+                    + "Ticks: where the set's genes fall in the ranking. A peak on the left means the set is higher in " + test + "."}
+
+
+def viz_pathway_genes(run: Path, folder: str = "", kind: str = "gsea"):
+    if not folder or "/" in folder or ".." in folder or kind not in ("gsea", "ora_up", "ora_down"):
+        return None
+    t = _csv(run / "06_enrichment" / folder / f"{kind}.csv")
+    de = _de(run)
+    if t is None or de is None or not len(t):
+        return None
+    cut = _enrich_cut(run)
+    t = t[_num(t["padj"]) < cut].sort_values("padj").head(15)
+    if not len(t):
+        return {"type": "message", "text": "No significant pathways for this choice."}
+    col = "leading_edge_genes" if kind == "gsea" else "overlap_genes"
+    members = {pw: [x for x in re.split(r"[;,/ ]+", str(gs or "")) if x and x != "nan"] for pw, gs in zip(t["pathway"], t[col])}
+    lfc = dict(zip(_names(de), _num(de["log2FoldChange"])))
+    freq: dict[str, int] = {}
+    for gs in members.values():
+        for g in gs:
+            freq[g] = freq.get(g, 0) + 1
+    genes = sorted(freq, key=lambda g: (-freq[g], -abs(lfc.get(g, 0) or 0)))[:40]
+    genes.sort(key=lambda g: -(lfc.get(g, 0) or 0))
+    vals = [[(_r(lfc.get(g), 3) if g in set(members[pw]) else None) for g in genes] for pw in t["pathway"]]
+    return {"type": "heatmap", "rows": [_pretty_path(p, 45) for p in t["pathway"]], "cols": genes, "values": vals, "scale": "diverging",
+            "zLabel": "log2 fold change (genes in the pathway)", "compactCells": True,
+            "note": "Which genes drive each pathway: coloured where the gene is in the pathway's "
+                    + ("leading edge" if kind == "gsea" else "overlap") + " (the 40 genes shared most often). Grey: not in that pathway."}
+
+
+def viz_custom_heatmap(run: Path, genes: str = ""):
+    names = [g for g in re.split(r"[\s,;]+", genes) if g][:80]
+    de, v = _de(run), _vst(run)
+    if not names or de is None or v is None:
+        return None
+    idx, missing = [], []
+    for n in names:
+        h = _find_gene(de, n)
+        h = h[h["gene_id"].isin(v.index)]
+        (idx.append(h.index[0]) if len(h) else missing.append(n))
+    if len(idx) < 1:
+        return {"type": "message", "text": "None of these genes were tested: " + ", ".join(missing)}
+    sel = de.loc[idx]
+    m = v.loc[sel["gene_id"]].to_numpy(dtype=float)
+    sd = m.std(axis=1, ddof=1, keepdims=True)
+    z = np.where(sd > 0, (m - m.mean(axis=1, keepdims=True)) / np.where(sd > 0, sd, 1), 0.0)
+    rows = heatmap_order(z, 0) if len(z) > 2 else list(range(len(z)))
+    ann = _annotations(run, [str(c) for c in v.columns])
+    cond = ann[0]["values"] if ann else [""] * v.shape[1]
+    cols = sorted(range(v.shape[1]), key=lambda j: (cond[j], j))
+    nm = _names(sel).tolist()
+    return {"type": "heatmap", "rows": [nm[i] for i in rows], "cols": [str(v.columns[j]) for j in cols],
+            "values": [[_r(z[i, j], 3) for j in cols] for i in rows], "scale": "diverging", "zLabel": "z-score of VST expression",
+            "colAnnotations": [{"name": a["name"], "values": [a["values"][j] for j in cols]} for a in ann],
+            "rowTooltips": [[f"log2FC {_r(sel['log2FoldChange'].iloc[i], 3)}", f"padj {_r(sel['padj'].iloc[i], 3)}"] for i in rows],
+            "note": ("Not found: " + ", ".join(missing) + ". " if missing else "") + "Each row scaled to mean 0, SD 1 across samples."}
+
+
+# single-cell
+def _sc_cells(rd: Path):
+    from . import plots
+    p = rd / "SC05_clusters" / "cells.csv.gz"
+    if not p.exists():
+        return None, None
+    cells, _ = plots._cells(str(p), p.stat().st_mtime)
+    names = _cluster_names(rd)
+    return cells, names
+
+
+def viz_gene_umap(rd: Path, gene: str = ""):
+    from . import plots
+    ex = plots.expression(rd)
+    cells, names = _sc_cells(rd)
+    if ex is None:
+        return {"type": "message", "text": "This analysis has no saved expression (code bank v0.9.0 saves it; rerun to look up genes)."}
+    if cells is None or not gene.strip():
+        return None
+    g = ex.find(gene)
+    if g is None:
+        return {"type": "message", "text": f"{gene} is not in this dataset (check the spelling: human genes are usually upper case)."}
+    vals = ex.values(g)
+    idx = np.array([ex.cell_index.get(c["cell"], -1) for c in cells])
+    v = np.where(idx >= 0, vals[np.clip(idx, 0, None)], np.nan)
+    ct = [names.get(c["cluster"], "") for c in cells]
+    pct = 100 * float(np.mean(v[~np.isnan(v)] > 0))
+    return {"type": "scatter", "x": [_r(float(c["UMAP_1"])) for c in cells], "y": [_r(float(c["UMAP_2"])) for c in cells],
+            "group": [0] * len(cells), "groups": [{"name": f"{g} ({pct:.0f}% of cells express it)", "color": "#0072b2"}],
+            "colorValues": [None if np.isnan(x) else _r(float(x), 3) for x in v], "colorLabel": f"{g} expression",
+            "fields": [{"name": "cell type", "values": ct}, {"name": "cluster", "values": [c["cluster"] for c in cells]},
+                       {"name": "sample", "values": [c["sample"] for c in cells]}, {"name": g, "values": [None if np.isnan(x) else _r(float(x), 3) for x in v]}],
+            "equalAspect": True, "radius": 1.5, "noBackground": True, "xLabel": "UMAP 1", "yLabel": "UMAP 2", "title": g}
+
+
+def viz_gene_violin(rd: Path, gene: str = ""):
+    from . import plots
+    ex = plots.expression(rd)
+    cells, names = _sc_cells(rd)
+    if ex is None or cells is None or not gene.strip():
+        return None
+    g = ex.find(gene)
+    if g is None:
+        return {"type": "message", "text": f"{gene} is not in this dataset."}
+    vals = ex.values(g)
+    by: dict[str, list] = {}
+    grp_by: dict[str, list] = {}
+    for c in cells:
+        i = ex.cell_index.get(c["cell"])
+        if i is None:
+            continue
+        t = names.get(c["cluster"], c["cluster"])
+        by.setdefault(t, []).append(vals[i])
+        grp_by.setdefault(f"{t} · {c['group']}", []).append(vals[i])
+    groups = sorted({k.split(" · ")[-1] for k in grp_by})
+    cats = [f"{t} · {gr}" for t in sorted(by, key=lambda t: -np.mean(by[t])) for gr in groups if f"{t} · {gr}" in grp_by]
+    stats, notes = [], []
+    for k in cats:
+        v = np.array(grp_by[k])
+        stats.append(_box_stats(v))
+        notes.append(f"{100 * float(np.mean(v > 0)):.0f}% of {len(v):,} cells express it; mean {np.mean(v):.2f}")
+    return {"type": "box", "categories": cats, "stats": stats, "notes": notes, "colorGroups": [k.split(" · ")[-1] for k in cats],
+            "yLabel": f"{g} expression (log-normalised)", "title": g,
+            "note": "Per cell type and group, over every cell (zeros included). The pseudobulk test per cell type is on the Genes per cell type tab."}
+
+
+def viz_proportions_box(rd: Path, **_):
+    pr = _csv(rd / "SC08_composition" / "proportions.csv")
+    if pr is None or "group" not in pr:
+        return None
+    types = [c for c in pr.columns if c not in ("sample_id", "group")]
+    groups = list(dict.fromkeys(pr["group"].astype(str)))
+    cats, stats, points, cg = [], [], [], []
+    for t in sorted(types, key=lambda t: -pr[t].mean()):
+        for g in groups:
+            sub = pr[pr["group"].astype(str) == g]
+            v = 100 * _num(sub[t]).to_numpy()
+            cats.append(f"{t} · {g}"); cg.append(g); stats.append(_box_stats(v))
+            points += [{"category": len(cats) - 1, "y": _r(x), "label": s} for x, s in zip(v, sub["sample_id"])]
+    return {"type": "box", "categories": cats, "stats": stats, "points": points, "colorGroups": cg, "yLabel": "% of the sample's cells",
+            "note": "Each point is a sample. The composition test (propeller) is in the table above."}
+
+
+def viz_pseudobulk_pca(rd: Path, **_):
+    d = _csv(rd / "SC09_pseudobulk_de" / "pseudobulk_pca.csv", dtype={"sample_id": str})
+    if d is None or not len(d):
+        return None
+    items = []
+    for ct in dict.fromkeys(d["cell_type"]):
+        x = d[d["cell_type"] == ct]
+        levels = list(dict.fromkeys(x["group"].astype(str)))
+        x = x.assign(_g=x["group"].astype(str))
+        sp = scatter(x, "PC1", "PC2", [(lv, lv, colour(i)) for i, lv in enumerate(levels)], "_g", label=x["sample_id"].astype(str),
+                     labelled=len(x), rank=pd.Series(range(len(x)), index=x.index), label_all=True, radius=6, noBackground=True,
+                     xLabel=f"PC1 ({x['pct_PC1'].iloc[0]}% of variance)", yLabel=f"PC2 ({x['pct_PC2'].iloc[0]}% of variance)")
+        items.append((ct, sp))
+    return panels("Cell type", items, note="Samples on a PCA of each cell type's pseudobulk profiles (VST, top 500 genes): do the groups separate?")
+
+
+def viz_volcano_grid(rd: Path, **_):
+    d = _csv(rd / "SC09_pseudobulk_de" / "pseudobulk_de_all.csv", dtype={"gene": str})
+    if d is None or not len(d):
+        return None
+    test = str(_mparams(rd).get("test_level") or "test")
+    pb = _json(rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json")
+    rule = cutoffs_of(pb.get("significance_rule"))
+    items = []
+    for ct in dict.fromkeys(d["cell_type"]):
+        x = d[(d["cell_type"] == ct) & _num(d["padj"]).notna()].copy()
+        x["_d"] = x["direction"].where(x["direction"].isin(["up", "down"]), "")
+        ns = x[x["_d"] == ""]
+        if len(ns) > 2500:
+            x = pd.concat([x[x["_d"] != ""], ns.sample(2500, random_state=1)])
+        x["_y"] = _neglog10(x["padj"])
+        items.append((ct, scatter(x, "log2FoldChange", "_y", _de_groups(test), "_d", label=x["gene"].astype(str),
+                                  fields=[("log2FC", "log2FoldChange"), ("padj", "padj")], labelled=5, rank=_num(x["padj"]),
+                                  xLabel="log2 fold change", yLabel="−log10 padj", vLines=[-rule[1], rule[1]] if rule[1] > 0 else [],
+                                  hLines=[-math.log10(rule[0])], radius=1.8, height=260)))
+    return {"type": "grid", "items": [{"name": n, "spec": s} for n, s in items],
+            "note": f"One volcano per cell type, same rule ({pb.get('significance_rule', '')}). Not significant genes subsampled to 2,500 per panel."}
+
+
+def cutoffs_of(rule):
+    from .plots import cutoffs
+    c = cutoffs(rule)
+    return c["padj_cutoff"], c["log2fc_cutoff"]
+
+
+VIZ = {
+    "bulk": {"gene_counts": viz_gene_counts, "sample_correlation": viz_sample_correlation, "pca_loadings": viz_pca_loadings,
+             "gsea_running": viz_gsea_running, "pathway_genes": viz_pathway_genes, "custom_heatmap": viz_custom_heatmap},
+    "sc": {"gene_umap": viz_gene_umap, "gene_violin": viz_gene_violin, "proportions_box": viz_proportions_box,
+           "pseudobulk_pca": viz_pseudobulk_pca, "volcano_grid": viz_volcano_grid},
+}
+
+
+def viz(kind: str, base: Path, name: str, params: dict) -> dict:
+    fn = VIZ.get(kind, {}).get(name)
+    if fn is None:
+        return {"spec": None, "reason": "Unknown figure."}
+    params = {k: str(v)[:2000] for k, v in params.items() if k in fn.__code__.co_varnames}
+    try:
+        s = fn(base, **params)
+    except Exception as e:  # noqa: BLE001
+        return {"spec": None, "reason": f"Could not draw this figure ({type(e).__name__})."}
+    return {"spec": clean(s)} if s else {"spec": None, "reason": "The data for this figure is not in the results (older code bank?)."}
