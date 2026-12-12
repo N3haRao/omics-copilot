@@ -1,0 +1,280 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { api, type ChatModelId, type CopilotAction, type CopilotStatus } from "../api";
+
+// The chat panel docked on the right of every page ("Copilot"). Each page can plug in its own assistant (the setup
+// assistant on setup pages, the results chat on an analysis's page) with `useCopilot`; every other page gets the site
+// guide, which answers questions about the site and offers buttons that open the right page or example.
+// The user picks the model at the top: the open-weight model on this computer (Ollama) or Claude.
+
+export type DockMessage = {
+  role: "user" | "assistant" | "guardrail" | "error";
+  text: string;
+  files?: string[];
+  model?: string | null;
+  actions?: CopilotAction[];
+  extra?: ReactNode;          // page-specific details under an answer (changes made, questions to check, ...)
+};
+
+export type CopilotAdapter = {
+  key: string;                // a conversation per page/analysis
+  title: string;              // "About this analysis", "Setting up your analysis", ...
+  examples: string[];         // shown when the conversation is new
+  messages: DockMessage[];
+  busy: boolean;
+  busyText?: string;
+  send: (text: string, model: ChatModelId) => void;
+  reset?: () => void;
+  render?: (model: ChatModelId) => ReactNode | null;   // the page draws the conversation itself (Claude analysis agent)
+  footnote?: string;
+  disabled?: string;          // why the chat cannot be used yet (e.g. "Choose your data first")
+};
+
+type Registry = { register: (a: CopilotAdapter | null) => void; open: (prefill?: string) => void };
+const RegistryCtx = createContext<Registry>({ register: () => undefined, open: () => undefined });
+
+/** Plug a page's assistant into the docked chat (pass null to use the site guide). */
+export function useCopilot(adapter: CopilotAdapter | null) {
+  const { register } = useContext(RegistryCtx);
+  useEffect(() => { register(adapter); });
+  useEffect(() => () => register(null), [register]);
+}
+export function useOpenCopilot() { return useContext(RegistryCtx).open; }
+
+const LS = { model: "copilot.model", open: "copilot.open", guide: "copilot.guide" };
+const ls = {
+  get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } },
+};
+
+const GUIDE_EXAMPLES: Record<string, string[]> = {
+  "/": ["Which kind of data should I choose?", "What can this site do with my RNA-seq data?", "Show me an example analysis"],
+  "/bulk": ["What files do I need?", "Try the airway example for me", "Can I start from FASTQ files?"],
+  "/sc": ["What do I need to analyse my 10x data?", "How are cell types decided?", "Open my single-cell analyses"],
+  "/runs": ["Open my latest analysis", "How do I compare two studies?"],
+  "/compare": ["How does comparing studies work?", "Can I compare with a published table?"],
+  "/settings": ["How do I get a Claude API key?", "Which assistant should I use?"],
+};
+
+export function CopilotProvider({ children }: { children: ReactNode }) {
+  const [adapter, setAdapter] = useState<CopilotAdapter | null>(null);
+  const [open, setOpen] = useState(() => ls.get(LS.open) !== "0");
+  const [prefill, setPrefill] = useState<string | null>(null);
+  const registry = useMemo<Registry>(() => ({
+    register: (a) => setAdapter(a),
+    open: (p) => { setOpen(true); ls.set(LS.open, "1"); if (p) setPrefill(p); },
+  }), []);
+  useEffect(() => { document.body.classList.toggle("copilot-open", open); }, [open]);
+  return (
+    <RegistryCtx.Provider value={registry}>
+      {children}
+      <Dock adapter={adapter} open={open} setOpen={(o) => { setOpen(o); ls.set(LS.open, o ? "1" : "0"); }}
+        prefill={prefill} clearPrefill={() => setPrefill(null)} />
+    </RegistryCtx.Provider>
+  );
+}
+
+// ---- The site guide (pages without their own assistant) --------------------------------------------------------
+function useGuide(): CopilotAdapter {
+  const loc = useLocation();
+  const navigate = useNavigate();
+  const [messages, setMessages] = useState<DockMessage[]>(() => {
+    try { return JSON.parse(ls.get(LS.guide) ?? "[]"); } catch { return []; }
+  });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { ls.set(LS.guide, JSON.stringify(messages.slice(-30).map(({ extra: _e, ...m }) => m))); }, [messages]);
+  const base = "/" + (loc.pathname.split("/")[1] ?? "");
+  const send = useCallback(async (text: string, model: ChatModelId) => {
+    const next: DockMessage[] = [...messages, { role: "user", text }];
+    setMessages(next); setBusy(true);
+    try {
+      const r = await api.copilot.guide(text, loc.pathname, next.slice(-8).map((m) => ({ role: m.role, text: m.text })), model);
+      setMessages([...next, { role: "assistant", text: r.text, actions: r.actions, model: r.model }]);
+    } catch (e) {
+      setMessages([...next, { role: "error", text: (e as Error).message }]);
+    } finally { setBusy(false); }
+  }, [messages, loc.pathname]);
+  void navigate;
+  return {
+    key: "guide", title: "Ask anything about the site", examples: GUIDE_EXAMPLES[base] ?? GUIDE_EXAMPLES["/"],
+    messages, busy, busyText: "Thinking…", send, reset: () => setMessages([]),
+  };
+}
+
+// "claude-opus-5-5" -> "Opus 5.5"
+const niceClaude = (id?: string) => {
+  const [fam, ...v] = (id || "claude").replace(/^claude-/, "").split("-");
+  return fam.charAt(0).toUpperCase() + fam.slice(1) + (v.length ? " " + v.join(".") : "");
+};
+
+// ---- Model picker ------------------------------------------------------------------------------------------------
+function ModelPicker({ model, setModel, status }: { model: ChatModelId; setModel: (m: ChatModelId) => void; status: CopilotStatus | null }) {
+  const [menu, setMenu] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setMenu(false); };
+    document.addEventListener("mousedown", off);
+    return () => document.removeEventListener("mousedown", off);
+  }, [menu]);
+  const label = (m: ChatModelId) => m === "claude" ? "Claude" : "Ollama";
+  const sub = (m: ChatModelId) => m === "claude"
+    ? `${niceClaude(status?.claude.model)} · Anthropic API`
+    : `${status?.ollama.model || "qwen3:8b"} · on this computer`;
+  return (
+    <div className="model-picker" ref={ref}>
+      <button type="button" className="model-button" onClick={() => setMenu(!menu)} aria-haspopup="listbox" aria-expanded={menu}>
+        {label(model)} <span className="chev">▾</span>
+      </button>
+      {menu && (
+        <ul className="model-menu" role="listbox" aria-label="Model for this chat">
+          {(["ollama", "claude"] as ChatModelId[]).map((m) => {
+            const st = status?.[m];
+            const off = st !== undefined && !st.available;
+            return (
+              <li key={m} role="option" aria-selected={model === m} aria-disabled={off}
+                className={`${model === m ? "on" : ""}${off ? " off" : ""}`}
+                onClick={() => { if (!off) { setModel(m); setMenu(false); } }}>
+                <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                  <strong>{label(m)}</strong>
+                  {m === "claude" && (
+                    <span className="info-dot" tabIndex={0} aria-label="To use Claude, add your Claude API key in Settings">
+                      i<span className="info-tip">To use Claude, add your Claude API key on the <Link to="/settings" onClick={() => setMenu(false)}>Settings</Link> page.
+                        Questions and the results they are about are sent to the Anthropic API.</span>
+                    </span>
+                  )}
+                  <span className="spacer" />{model === m && <span aria-hidden>✓</span>}
+                </div>
+                <div className="muted small">{sub(m)}</div>
+                {off && <div className="small" style={{ color: "var(--warn)" }}>
+                  {m === "claude" ? <>No API key yet: <Link to="/settings" onClick={() => setMenu(false)}>add it in Settings</Link></> : st?.detail || "Not running"}</div>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ---- The panel ---------------------------------------------------------------------------------------------------
+function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
+  adapter: CopilotAdapter | null; open: boolean; setOpen: (o: boolean) => void; prefill: string | null; clearPrefill: () => void;
+}) {
+  const guide = useGuide();
+  const a = adapter ?? guide;
+  const navigate = useNavigate();
+  const [status, setStatus] = useState<CopilotStatus | null>(null);
+  const [model, setModelState] = useState<ChatModelId>(() => (ls.get(LS.model) as ChatModelId) || "ollama");
+  const [draft, setDraft] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const bottom = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const load = () => api.copilot.status().then(setStatus).catch(() => undefined);
+    load();
+    const t = window.setInterval(load, 60000);
+    return () => window.clearInterval(t);
+  }, []);
+  // if the chosen model is not available, use the other one when it is
+  useEffect(() => {
+    if (!status) return;
+    if (!status[model].available) {
+      const other: ChatModelId = model === "claude" ? "ollama" : "claude";
+      if (status[other].available) setModelState(other);
+    }
+  }, [status, model]);
+  const setModel = (m: ChatModelId) => { setModelState(m); ls.set(LS.model, m); };
+  useEffect(() => { bottom.current?.scrollIntoView({ block: "end" }); }, [a.messages.length, a.busy, open]);
+  useEffect(() => { if (prefill) { setDraft(prefill); clearPrefill(); window.setTimeout(() => box.current?.focus(), 50); } }, [prefill, clearPrefill]);
+
+  const send = (text?: string) => {
+    const t = (text ?? draft).trim();
+    if (!t || a.busy || a.disabled) return;
+    setDraft("");
+    a.send(t, model);
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+
+  async function doAction(x: CopilotAction) {
+    if (x.action.startsWith("open:")) { navigate(x.action.slice(5)); return; }
+    if (x.action.startsWith("example:")) {
+      setActionBusy(true);
+      try {
+        const up = await api.useExample(x.action.slice(8));
+        navigate(`/datasets/${up.id}`, { state: { firstMessage: `This is the ${x.action.slice(8)} example.` } });
+      } finally { setActionBusy(false); }
+    }
+  }
+
+  if (!open) {
+    return (
+      <button type="button" className="copilot-tab" onClick={() => setOpen(true)} aria-label="Open the chat">
+        <span aria-hidden>✦</span> Ask Copilot
+      </button>
+    );
+  }
+  const custom = a.render?.(model);
+  const fresh = a.messages.filter((m) => m.role === "user").length === 0;
+  return (
+    <aside className="copilot" aria-label="Chat with Copilot">
+      <header className="copilot-head">
+        <span className="copilot-brand"><span aria-hidden>✦</span> Copilot</span>
+        <ModelPicker model={model} setModel={setModel} status={status} />
+        <span className="spacer" />
+        {a.reset && !custom && <button type="button" className="icon-btn" title="New conversation" onClick={a.reset} disabled={a.busy}>↺</button>}
+        <button type="button" className="icon-btn" title="Hide the chat" onClick={() => setOpen(false)}>»</button>
+      </header>
+      <div className="copilot-context">{a.title}</div>
+      {custom ?? (
+        <>
+          <div className="copilot-log">
+            {fresh && (
+              <div className="copilot-hello">
+                <p><strong>Hi! I can help you {a.key === "guide" ? "find your way around and get started" : "with this page"}.</strong></p>
+                <p className="muted small" style={{ margin: "0 0 6px" }}>Try asking:</p>
+                <div className="copilot-examples">
+                  {a.examples.slice(0, 3).map((x) => <button key={x} type="button" className="example" onClick={() => send(x)} disabled={!!a.disabled || a.busy}>{x}</button>)}
+                </div>
+              </div>
+            )}
+            {a.messages.map((m, i) => <Bubble key={i} m={m} onAction={doAction} busy={actionBusy} />)}
+            {a.busy && <div className="bubble assistant muted"><span className="spinner" /> {a.busyText ?? "Reading the results…"}</div>}
+            <div ref={bottom} />
+          </div>
+          {a.disabled && <p className="copilot-disabled small">{a.disabled}</p>}
+          <div className="copilot-input">
+            <textarea ref={box} rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
+              placeholder={a.disabled ? "" : "Ask a question… (Enter to send)"} disabled={!!a.disabled} aria-label="Message" />
+            <button type="button" onClick={() => send()} disabled={!draft.trim() || a.busy || !!a.disabled} aria-label="Send">➤</button>
+          </div>
+          <p className="copilot-foot muted">{a.footnote ?? (model === "claude"
+            ? "Claude (Anthropic API). Answers come from this site's results; check important numbers in the tabs."
+            : "Runs on this computer: nothing leaves it. Answers come from this site's results.")}</p>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function Bubble({ m, onAction, busy }: { m: DockMessage; onAction: (a: CopilotAction) => void; busy: boolean }) {
+  if (m.role === "user") return <div className="bubble user">{m.text}</div>;
+  if (m.role === "guardrail") return <div className="bubble guardrail"><span aria-hidden>⚠</span> {m.text}</div>;
+  if (m.role === "error") return <div className="bubble error">{m.text}</div>;
+  return (
+    <div className="bubble assistant">
+      <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
+      {m.extra}
+      {(m.actions?.length ?? 0) > 0 && (
+        <div className="bubble-actions">{m.actions!.map((x) => <button key={x.action} type="button" className="secondary small-btn" disabled={busy} onClick={() => onAction(x)}>{x.label}</button>)}</div>
+      )}
+      {(m.files?.length || m.model) && (
+        <p className="bubble-meta">{m.model ? (m.model.startsWith("claude") ? `Claude ${niceClaude(m.model.replace(/^claude:/, ""))}` : m.model.replace(/^ollama:/, "")) : ""}
+          {m.files?.length ? `${m.model ? " · " : ""}from ${m.files.join(", ")}` : ""}</p>
+      )}
+    </div>
+  );
+}
