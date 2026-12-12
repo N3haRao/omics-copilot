@@ -118,12 +118,19 @@ def _codes(values: list[str], order: list[str] | None = None) -> tuple[list[str]
 
 
 @lru_cache(maxsize=4)
-def _umap(path: str, mtime: float, types_path: str, types_mtime: float) -> dict:
+def _cells(path: str, mtime: float) -> tuple[list[dict], int]:
+    """The UMAP's cells (subsampled above MAX_CELLS, fixed seed) and how many there are in all."""
     with _open(Path(path)) as f:
         cells = list(csv.DictReader(f))
     n_total = len(cells)
     if n_total > MAX_CELLS:
         cells = random.Random(1).sample(cells, MAX_CELLS)
+    return cells, n_total
+
+
+@lru_cache(maxsize=4)
+def _umap(path: str, mtime: float, types_path: str, types_mtime: float) -> dict:
+    cells, n_total = _cells(path, mtime)
     cluster_type = {}
     if types_path:
         with open(types_path, newline="") as f:
@@ -178,3 +185,45 @@ def sc_de(job_id: str, cell_type: str) -> dict:
     summ = singlecell._json(rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json") or {}
     out.update(cutoffs(summ.get("significance_rule")), cell_type=cell_type)
     return out
+
+
+# ---- Single-cell expression (code bank v0.9.0: SC06_markers/expression/) ------------------------------------------
+class Expression:
+    """Every gene's normalised expression in every cell, read one gene at a time from the code bank's binary files."""
+
+    def __init__(self, folder: Path) -> None:
+        import numpy as np
+        self.genes = (folder / "genes.txt").read_text().splitlines()
+        self.cells = (folder / "cells.txt").read_text().splitlines()
+        self.index = {g: i for i, g in enumerate(self.genes)}
+        self.lower = {g.lower(): g for g in self.genes}
+        self.indptr = np.fromfile(folder / "indptr.bin", dtype="<i4")
+        self.indices = np.memmap(folder / "indices.bin", dtype="<i4", mode="r")
+        self.data = np.memmap(folder / "data.bin", dtype="<f4", mode="r")
+        self.cell_index = {c: i for i, c in enumerate(self.cells)}
+        if len(self.indptr) != len(self.genes) + 1:
+            raise ValueError("expression files do not match")
+
+    def find(self, gene: str) -> str | None:
+        return gene if gene in self.index else self.lower.get(gene.strip().lower())
+
+    def values(self, gene: str):
+        """Dense vector over self.cells (zeros where not expressed)."""
+        import numpy as np
+        g = self.index[gene]
+        a, b = int(self.indptr[g]), int(self.indptr[g + 1])
+        v = np.zeros(len(self.cells), dtype="float32")
+        v[np.asarray(self.indices[a:b])] = np.asarray(self.data[a:b])
+        return v
+
+
+@lru_cache(maxsize=2)
+def _expression(folder: str, mtime: float) -> Expression:
+    return Expression(Path(folder))
+
+
+def expression(rd: Path) -> Expression | None:
+    f = rd / "SC06_markers" / "expression"
+    if not (f / "indptr.bin").exists():
+        return None
+    return _expression(str(f), (f / "indptr.bin").stat().st_mtime)
