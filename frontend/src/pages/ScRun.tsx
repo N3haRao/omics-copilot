@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, scFileUrl, type DePoints, type Figure, type ScMessage, type ScOverview, type UmapPoints } from "../api";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
 import { UmapPlot, useGeneLabels, Volcano } from "../components/InteractivePlots";
-import { FigureCards } from "../components/FigureCard";
+import { FigureCards, GeneInput, VizCard } from "../components/FigureCard";
 import { useCopilot, type DockMessage } from "../components/Copilot";
 import { useSort } from "../components/SortTable";
 import { fmtTime } from "../format";
@@ -139,8 +139,30 @@ function Overview({ ov }: { ov: ScOverview }) {
         )}
       </section>
       <InteractiveUmap jobId={ov.id} ov={ov} />
+      <GeneExplorer ov={ov} />
       <FigureGrid jobId={ov.id} figures={figs(ov, "SC09_pseudobulk_de/de_genes", "SC08_composition")} />
     </>
+  );
+}
+
+// Pick a gene: where it is expressed on the UMAP, and how much in each cell type and group
+function GeneExplorer({ ov }: { ov: ScOverview }) {
+  const cts = ov.pseudobulk?.cell_types ?? {};
+  const top = Object.entries(cts).sort((a, b) => b[1].n_significant - a[1].n_significant)[0];
+  const first = top ? asList(top[1].top_up)[0] ?? "" : "";
+  const [gene, setGene] = useState("");
+  const g = gene || first;
+  const base = `/api/sc/jobs/${ov.id}/viz`;
+  return (
+    <section className="card">
+      <div className="row"><h2 style={{ margin: 0 }}>Gene explorer</h2><span className="spacer" />
+        <GeneInput value={g} onChange={setGene} placeholder="Gene, e.g. ISG15" /></div>
+      <p className="muted small" style={{ margin: "6px 0 0" }}>Type any gene to see which cells express it, and how much in each cell type and group.</p>
+      <div className="figure-cards">
+        <VizCard name="gene_umap" url={`${base}/gene_umap`} params={{ gene: g }} wait={g ? undefined : "Type a gene."} title={`${g || "Gene"} on the UMAP`} />
+        <VizCard name="gene_violin" url={`${base}/gene_violin`} params={{ gene: g }} wait={g ? undefined : "Type a gene."} title={`${g || "Gene"} per cell type and group`} />
+      </div>
+    </section>
   );
 }
 
@@ -210,6 +232,9 @@ function Composition({ ov }: { ov: ScOverview }) {
         )}
         <p className="muted small">Proportions add up to 100%: when one cell type expands, the others' shares fall even if their numbers do not.</p>
       </section>
+      <div className="figure-cards">
+        <VizCard name="proportions_box" url={`/api/sc/jobs/${ov.id}/viz/proportions_box`} title="Cell-type shares per sample, by group" />
+      </div>
       <FigureGrid jobId={ov.id} figures={figs(ov, "SC08")} />
     </>
   );
@@ -298,6 +323,12 @@ function De({ ov }: { ov: ScOverview }) {
             <p className="muted small">Not tested: {Object.entries(pb.not_tested).map(([k, v]) => `${k} (${v})`).join("; ")}.</p>)}
         </section>
       )}
+      <div className="figure-cards one">
+        <VizCard name="volcano_grid" url={`/api/sc/jobs/${ov.id}/viz/volcano_grid`} title="Volcano plots of every cell type" />
+      </div>
+      <div className="figure-cards">
+        <VizCard name="pseudobulk_pca" url={`/api/sc/jobs/${ov.id}/viz/pseudobulk_pca`} title="Samples per cell type (pseudobulk PCA)" />
+      </div>
       <FigureGrid jobId={ov.id} figures={figs(ov, "SC09")} />
     </>
   );
