@@ -26,6 +26,8 @@ type Props = {
   equalAspect?: boolean;             // same scale on both axes (UMAP)
   groupLabels?: boolean;             // write each group's name at its centre (cell types on a UMAP)
   drawLast?: (i: number) => boolean; // drawn on top (e.g. significant genes over the grey cloud)
+  colorValues?: ArrayLike<number | null>; // colour each point by a number (expression, % mito) instead of its group
+  colorLabel?: string;
   fileName?: string;
   note?: ReactNode;
 };
@@ -61,6 +63,11 @@ export function themeColour(c: string | undefined): string | undefined {
   if (!k) return c;
   const t = theme();
   return k.startsWith("c") ? t.chart[Number(k.slice(1)) - 1] : t.named[k];
+}
+
+function hexRgb(h: string): number[] {
+  const x = h.replace("#", "");
+  return /^[0-9a-f]{6}$/i.test(x) ? [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16)) : [128, 128, 128];
 }
 
 function cssVar(name: string, fallback: string) {
@@ -134,11 +141,31 @@ export default function Scatter(p: Props) {
   const sy = useCallback((v: number) => M.t + plotH - ((v - dom.y0) / (dom.y1 - dom.y0)) * plotH, [dom, plotH]);
 
   // drawing order: background points first, highlighted ones last
+  // colour by value: low to high along the theme's heat scale, highest drawn last
+  const cv = useMemo(() => {
+    if (!p.colorValues) return null;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < n; i++) { const v = p.colorValues[i]; if (v !== null && Number.isFinite(v)) { lo = Math.min(lo, v as number); hi = Math.max(hi, v as number); } }
+    if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+    const a = hexRgb(cssVar("--heat-low", "#f4f1fb")), b = hexRgb(cssVar("--heat-high", "#4b3f99")), mid = hexRgb(cssVar("--heat-up", "#e0795f"));
+    const col = (v: number | null) => {
+      if (v === null || !Number.isFinite(v)) return "rgba(160,160,175,0.35)";
+      const t = hi > lo ? (v - lo) / (hi - lo) : 0;
+      const c = t < 0.5 ? a.map((x, k) => x + (b[k] - x) * t * 1.4) : b.map((x, k) => x + (mid[k] - x) * (t - 0.5) * 2);
+      return `rgb(${c.map((x) => Math.round(Math.max(0, Math.min(255, x)))).join(",")})`;
+    };
+    return { lo, hi, col };
+  }, [p.colorValues, n]);
+
   const order = useMemo(() => {
     const first: number[] = [], last: number[] = [];
     for (let i = 0; i < n; i++) (p.drawLast?.(i) ? last : first).push(i);
+    if (p.colorValues) {
+      const cvv = p.colorValues;
+      return first.concat(last).sort((x, y) => ((cvv[x] ?? -Infinity) as number) - ((cvv[y] ?? -Infinity) as number));
+    }
     return first.concat(last);
-  }, [n, p.drawLast]);
+  }, [n, p.drawLast, p.colorValues]);
 
   // a grid of the visible points, for finding the one under the mouse quickly
   const grid = useMemo(() => {
@@ -216,7 +243,7 @@ export default function Scatter(p: Props) {
       if (hidden.has(gi)) continue;
       const a = p.x[i], b = p.y[i];
       if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-      const col = themeColour(p.groups[gi]?.color) ?? muted;
+      const col = cv ? cv.col(p.colorValues![i] as number | null) : themeColour(p.groups[gi]?.color) ?? muted;
       if (col !== lastColor) { ctx.fillStyle = col; lastColor = col; }
       if (r < 1.6) ctx.fillRect(sx(a) - r, sy(b) - r, 2 * r, 2 * r);
       else { ctx.beginPath(); ctx.arc(sx(a), sy(b), r, 0, Math.PI * 2); ctx.fill(); }
@@ -265,7 +292,7 @@ export default function Scatter(p: Props) {
     }
     ctx.restore();
   }, [width, height, dom, sx, sy, order, hidden, p.labelled, p.groups, p.group, p.x, p.y, p.label,
-      p.xLabel, p.yLabel, p.hLines, p.vLines, p.diagonal, p.radius, p.alpha, p.groupLabels, n, plotW, plotH, scheme]);
+      p.xLabel, p.yLabel, p.hLines, p.vLines, p.diagonal, cv, p.colorValues, p.radius, p.alpha, p.groupLabels, n, plotW, plotH, scheme]);
 
   // hover ring and zoom box on a layer of their own, so moving the mouse does not redraw every point
   useEffect(() => {
@@ -332,6 +359,14 @@ export default function Scatter(p: Props) {
   return (
     <div className="scatter">
       <div className="scatter-legend">
+        {cv && (
+          <span className="gradient-key" title={p.colorLabel}>
+            <span className="muted small">{p.colorLabel ?? "value"}</span>
+            <span className="small">{fmtTick(cv.lo)}</span>
+            <span className="gradient-bar" style={{ background: `linear-gradient(90deg, ${cv.col(cv.lo)}, ${cv.col((cv.lo + cv.hi) / 2)}, ${cv.col(cv.hi)})` }} />
+            <span className="small">{fmtTick(cv.hi)}</span>
+          </span>
+        )}
         {p.groups.map((g, gi) => (
           <button key={gi} type="button" className={`legend-item${hidden.has(gi) ? " off" : ""}`} onClick={() => toggleGroup(gi)}
             title={hidden.has(gi) ? "Show" : "Hide"} aria-pressed={!hidden.has(gi)}>
