@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, codeZipUrl, fileUrl, type AgentWarnings, type Job, type ReportStatus, type Results } from "../api";
 import { InteractivePca, InteractiveVolcano } from "../components/InteractivePlots";
+import { VizCard } from "../components/FigureCard";
 import { useSort } from "../components/SortTable";
 import { Badge, Figures, Markdown, Notice, PngLinks, SourceTag, Stepper, Tabs } from "../components/common";
 import ChatTab from "../components/ChatTab";
@@ -122,7 +123,7 @@ export default function Run() {
           {tab === "qc" && <QcTab jobId={jobId} r={results} />}
           {tab === "samples" && <SamplesTab jobId={jobId} r={results} />}
           {tab === "de" && <DeTab jobId={jobId} r={results} />}
-          {tab === "heatmap" && <Figures jobId={jobId} figures={results.figures.heatmap} />}
+          {tab === "heatmap" && <HeatmapTab jobId={jobId} r={results} />}
           {tab === "pathways" && <PathwaysTab jobId={jobId} r={results} />}
           {tab === "extras" && <ExtrasTab job={job} />}
           {tab === "methods" && <MethodsTab job={job} r={results} />}
@@ -422,6 +423,24 @@ function QcTab({ jobId, r }: { jobId: string; r: Results }) {
   );
 }
 
+function HeatmapTab({ jobId, r }: { jobId: string; r: Results }) {
+  const [genes, setGenes] = useState("");
+  const [draft, setDraft] = useState("");
+  return (
+    <>
+      <Figures jobId={jobId} figures={r.figures.heatmap} />
+      <div className="figure-cards one">
+        <VizCard name="custom_heatmap" url={`/api/runs/${jobId}/viz/custom_heatmap`} params={{ genes }}
+          wait={genes ? undefined : "Type the genes you are interested in above (names or IDs, separated by spaces or commas), then Show."}
+          title="Your own heatmap" caption="Expression (VST, scaled per gene) of the genes you choose, in every sample. Up to 80 genes."
+          controls={<form className="gene-input" onSubmit={(e) => { e.preventDefault(); setGenes(draft.trim()); }}>
+            <input type="search" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="e.g. FKBP5 PER1 TSC22D3 KLF15" aria-label="Genes" style={{ width: 260 }} />
+            <button type="submit" className="secondary small-btn" disabled={!draft.trim()}>Show</button></form>} />
+      </div>
+    </>
+  );
+}
+
 function SamplesTab({ jobId, r }: { jobId: string; r: Results }) {
   const ex = r.exploratory.summary;
   return (
@@ -454,6 +473,12 @@ function SamplesTab({ jobId, r }: { jobId: string; r: Results }) {
       )}
       <section className="card"><h2>PCA</h2><InteractivePca jobId={jobId} colour={r.resolved_params.condition} />
         <PngLinks jobId={jobId} figures={r.figures.samples.filter((f) => /pca_(plot|by_.+)\.png$/.test(f.path))} /></section>
+      <div className="figure-cards">
+        <VizCard name="sample_correlation" url={`/api/runs/${jobId}/viz/sample_correlation`} title="Sample-to-sample correlation"
+          caption="Pearson correlation of every pair of samples (VST, all genes), clustered." />
+        <VizCard name="pca_loadings" url={`/api/runs/${jobId}/viz/pca_loadings`} title="Genes that drive the PCA"
+          caption="The genes with the largest loadings on each component." />
+      </div>
       <Figures jobId={jobId} figures={r.figures.samples.filter((f) => !/pca_(plot|by_.+)\.png$/.test(f.path))} />
     </>
   );
