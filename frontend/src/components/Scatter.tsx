@@ -36,7 +36,32 @@ const M = { l: 58, r: 14, t: 12, b: 44 };
 export const PALETTE = ["#0072b2", "#d55e00", "#009e73", "#cc79a7", "#e69f00", "#56b4e9", "#8c564b", "#7f7f7f",
   "#b8a000", "#17becf", "#9467bd", "#2ca02c", "#ff7f0e", "#1f77b4", "#e377c2", "#bcbd22", "#8dd3c7", "#fb8072",
   "#80b1d3", "#fdb462", "#b3de69", "#bc80bd", "#ccebc5", "#ffed6f"];
-export const groupColor = (i: number) => PALETTE[i % PALETTE.length];
+
+// Chart colours come from the theme (styles.css: --chart-1 ... --chart-12, --up, --down, --chart-ns), read once a second
+let themeCache = { t: 0, chart: [] as string[], named: {} as Record<string, string> };
+function theme() {
+  if (Date.now() - themeCache.t < 1000) return themeCache;
+  const st = getComputedStyle(document.documentElement);
+  const v = (n: string) => st.getPropertyValue(n).trim();
+  const chart = Array.from({ length: 12 }, (_, i) => v(`--chart-${i + 1}`) || PALETTE[i]);
+  themeCache = { t: Date.now(), chart, named: { up: v("--up") || "#d55e00", down: v("--down") || "#0072b2", ns: v("--chart-ns") || "#9aa5b4" } };
+  return themeCache;
+}
+export const groupColor = (i: number) => { const c = theme().chart; return c[i % c.length]; };
+
+// Colours the server puts in chart descriptions (backend/app/figspecs.py) map to the theme's colours
+const SERVER_COLOURS: Record<string, string> = {
+  "#d55e00": "up", "#0072b2": "down", "#9aa5b4": "ns", "#c3c2b7": "ns", "#cccccc": "ns",
+  "#009e73": "c3", "#cc79a7": "c4", "#e69f00": "c5", "#56b4e9": "c6", "#8c564b": "c7", "#7f7f7f": "c8",
+  "#b8a000": "c9", "#17becf": "c10", "#9467bd": "c11", "#2ca02c": "c12", "#2a78d6": "c1", "#eb6834": "c2", "#1baf7a": "c3",
+};
+export function themeColour(c: string | undefined): string | undefined {
+  if (!c) return c;
+  const k = SERVER_COLOURS[c.toLowerCase()];
+  if (!k) return c;
+  const t = theme();
+  return k.startsWith("c") ? t.chart[Number(k.slice(1)) - 1] : t.named[k];
+}
 
 function cssVar(name: string, fallback: string) {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -191,7 +216,7 @@ export default function Scatter(p: Props) {
       if (hidden.has(gi)) continue;
       const a = p.x[i], b = p.y[i];
       if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-      const col = p.groups[gi]?.color ?? muted;
+      const col = themeColour(p.groups[gi]?.color) ?? muted;
       if (col !== lastColor) { ctx.fillStyle = col; lastColor = col; }
       if (r < 1.6) ctx.fillRect(sx(a) - r, sy(b) - r, 2 * r, 2 * r);
       else { ctx.beginPath(); ctx.arc(sx(a), sy(b), r, 0, Math.PI * 2); ctx.fill(); }
@@ -310,7 +335,7 @@ export default function Scatter(p: Props) {
         {p.groups.map((g, gi) => (
           <button key={gi} type="button" className={`legend-item${hidden.has(gi) ? " off" : ""}`} onClick={() => toggleGroup(gi)}
             title={hidden.has(gi) ? "Show" : "Hide"} aria-pressed={!hidden.has(gi)}>
-            <span className="swatch" style={{ background: g.color }} />{g.name}{g.count !== undefined && <span className="muted"> ({g.count.toLocaleString()})</span>}
+            <span className="swatch" style={{ background: themeColour(g.color) }} />{g.name}{g.count !== undefined && <span className="muted"> ({g.count.toLocaleString()})</span>}
           </button>))}
         <span className="spacer" />
         {zoom && <button type="button" className="secondary small-btn" onClick={() => setZoom(null)}>Reset zoom</button>}
