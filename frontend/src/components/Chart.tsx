@@ -26,8 +26,16 @@ export type HeatmapSpec = {
 export type BoxSpec = {
   type: "box"; categories: string[]; stats: ({ min: number; q1: number; median: number; q3: number; max: number; n?: number } | null)[];
   colorGroups?: string[]; points?: { category: number; y: number; label?: string }[]; refLines?: number[];
+  notes?: string[];                          // a line per box in its tooltip
 };
-export type LineSpec = { type: "line"; series: { name: string; group?: string; x: number[]; y: number[] }[] };
+export type LineSpec = {
+  type: "line"; series: { name: string; group?: string; x: number[]; y: number[] }[];
+  rug?: number[]; rugLabels?: string[]; refLines?: number[];   // tick marks under the curve (GSEA: the set's genes)
+};
+export type DotGridSpec = {
+  type: "dotgrid"; rows: string[]; cols: string[]; size: (number | null)[][]; color: (number | null)[][]; text?: string[][];
+  sizeLabel: string; colorLabel: string;
+};
 export type DotSpec = {
   type: "dot"; rows: string[]; x: number[]; size: number[]; color: number[]; sizeLabel: string; colorLabel: string; tooltips?: string[][];
 };
@@ -35,10 +43,13 @@ export type ScatterSpec = {
   type: "scatter"; x: (number | null)[]; y: (number | null)[]; group: number[]; groups: { name: string; color?: string }[];
   label?: string[]; fields?: { name: string; values: (string | number | null)[] }[]; labelled?: number[];
   hLines?: number[]; vLines?: number[]; diagonal?: boolean; radius?: number; noBackground?: boolean;
+  colorValues?: (number | null)[]; colorLabel?: string; equalAspect?: boolean;
 };
 export type PanelsSpec = { type: "panels"; label: string; panels: { name: string; spec: ChartSpec }[] };
 export type UmapSpec = { type: "umap"; colourBy: string };
-export type ChartSpec = (BarSpec | HeatmapSpec | BoxSpec | LineSpec | DotSpec | ScatterSpec | PanelsSpec | UmapSpec) & {
+export type GridSpec = { type: "grid"; items: { name: string; spec: ChartSpec }[] };
+export type MessageSpec = { type: "message"; text: string };
+export type ChartSpec = (BarSpec | HeatmapSpec | BoxSpec | LineSpec | DotSpec | ScatterSpec | PanelsSpec | UmapSpec | DotGridSpec | GridSpec | MessageSpec) & {
   title?: string; xLabel?: string; yLabel?: string; note?: string; height?: number;
 };
 
@@ -332,7 +343,8 @@ function Box({ s, name }: { s: BoxSpec & ChartSpec; name: string }) {
             const cx = M.l + (i + 0.5) * bw, hw = Math.min(28, bw * 0.32);
             const body = <><strong>{s.categories[i]}</strong>{s.colorGroups && <div className="muted">{s.colorGroups[i]}</div>}
               <div>max {fmt(st.max)}</div><div>upper quartile {fmt(st.q3)}</div><div>median <strong>{fmt(st.median)}</strong></div>
-              <div>lower quartile {fmt(st.q1)}</div><div>min {fmt(st.min)}</div>{st.n !== undefined && <div className="muted">n = {st.n.toLocaleString()}</div>}</>;
+              <div>lower quartile {fmt(st.q1)}</div><div>min {fmt(st.min)}</div>{st.n !== undefined && <div className="muted">n = {st.n.toLocaleString()}</div>}
+              {s.notes?.[i] && <div>{s.notes[i]}</div>}</>;
             return (
               <g key={i} onMouseMove={(e) => move(e, body)} onMouseLeave={() => setTip(null)}>
                 <rect x={cx - bw / 2} y={M.t} width={bw} height={plotH} fill="transparent" />
@@ -364,9 +376,9 @@ function Line({ s, name }: { s: LineSpec & ChartSpec; name: string }) {
   const groups = [...new Set(s.series.map((x) => x.group ?? x.name))];
   const [hidden, setHidden] = useState<Set<number>>(new Set());
   let x0 = Infinity, x1 = -Infinity, y0 = 0, y1 = -Infinity;
-  for (const x of s.series) { for (const v of x.x) { x0 = Math.min(x0, v); x1 = Math.max(x1, v); } for (const v of x.y) y1 = Math.max(y1, v); }
+  for (const x of s.series) { for (const v of x.x) { x0 = Math.min(x0, v); x1 = Math.max(x1, v); } for (const v of x.y) { y1 = Math.max(y1, v); y0 = Math.min(y0, v); } }
   if (!Number.isFinite(x0)) { x0 = 0; x1 = 1; y1 = 1; }
-  y1 *= 1.06;
+  const yspan = (y1 - y0) || 1; y1 += yspan * 0.06; if (y0 < 0) y0 -= yspan * 0.06;
   const M = { l: 58, r: 12, t: 8, b: 40 }, height = s.height ?? 340, plotW = w - M.l - M.r, plotH = height - M.t - M.b;
   const X = (v: number) => M.l + ((v - x0) / (x1 - x0 || 1)) * plotW, Y = (v: number) => M.t + plotH - ((v - y0) / (y1 - y0 || 1)) * plotH;
   return (
@@ -387,6 +399,11 @@ function Line({ s, name }: { s: LineSpec & ChartSpec; name: string }) {
               onMouseMove={(e) => { setHover(i); const r = ref.current!.getBoundingClientRect(); setTip({ x: e.clientX - r.left, y: e.clientY - r.top, w, body: <><strong>{x.name}</strong>{x.group && <div className="muted">{x.group}</div>}</> }); }}
               onMouseLeave={() => { setHover(null); setTip(null); }} style={{ cursor: "pointer" }} />;
           })}
+          {(s.refLines ?? []).map((r) => <line key={"r" + r} x1={M.l} x2={M.l + plotW} y1={Y(r)} y2={Y(r)} stroke={C.muted} />)}
+          {(s.rug ?? []).map((r, k) => (
+            <line key={"g" + k} x1={X(r)} x2={X(r)} y1={M.t + plotH - 14} y2={M.t + plotH} stroke={C.text} strokeOpacity={0.55}
+              onMouseMove={(e) => { const b = ref.current!.getBoundingClientRect(); setTip({ x: e.clientX - b.left, y: e.clientY - b.top, w, body: <><strong>{s.rugLabels?.[k]}</strong><div className="muted">rank {r.toLocaleString()}</div></> }); }}
+              onMouseLeave={() => setTip(null)} />))}
           {s.xLabel && <text x={M.l + plotW / 2} y={height - 6} textAnchor="middle" fill={C.text} fontSize={12}>{s.xLabel}</text>}
           {s.yLabel && <text transform={`translate(14,${M.t + plotH / 2}) rotate(-90)`} textAnchor="middle" fill={C.text} fontSize={12}>{s.yLabel}</text>}
         </svg>
@@ -450,10 +467,63 @@ function SpecScatter({ s, name }: { s: ScatterSpec & ChartSpec; name: string }) 
       label={(i) => s.label?.[i] ?? ""} labelled={labelled}
       onPointClick={s.label ? (i) => { const n = new Set(labelled); if (n.has(i)) n.delete(i); else n.add(i); setLabelled(n); } : undefined}
       xLabel={s.xLabel ?? ""} yLabel={s.yLabel ?? ""} hLines={s.hLines} vLines={s.vLines} diagonal={s.diagonal} fileName={name}
+      colorValues={s.colorValues} colorLabel={s.colorLabel} equalAspect={s.equalAspect}
       drawLast={(i) => !s.noBackground && s.groups.length > 1 && s.group[i] !== s.groups.length - 1}
       tooltip={(i) => (<>{s.label && <strong>{s.label[i]}</strong>}
         {(s.fields ?? []).map((f) => <div key={f.name}><span className="muted">{f.name}:</span> {typeof f.values[i] === "number" ? fmt(f.values[i] as number) : String(f.values[i] ?? "–")}</div>)}
         <div className="muted">{groups[s.group[i]]?.name}</div></>)} />
+  );
+}
+
+// ---- Dot grid (marker dot plot: rows x columns, dot size and colour) ----------------------------------------
+function DotGrid({ s, name }: { s: DotGridSpec & ChartSpec; name: string }) {
+  const { ref, w } = useWidth();
+  const svg = useRef<SVGSVGElement>(null);
+  const [tip, setTip] = useState<{ x: number; y: number; body: ReactNode; w: number } | null>(null);
+  const C = colours();
+  const longRow = Math.max(...s.rows.map((r) => r.length), 3), longCol = Math.max(...s.cols.map((c) => c.length), 3);
+  const M = { l: Math.min(240, 10 + longRow * 6.3), r: 20, t: 10, b: Math.min(110, 16 + longCol * 6) };
+  const cw = Math.max(14, Math.min(30, (w - M.l - M.r) / s.cols.length)), ch = 24;
+  const width = Math.max(w, M.l + cw * s.cols.length + M.r), height = M.t + ch * s.rows.length + M.b;
+  let cmin = Infinity, cmax = -Infinity, smax = 0;
+  s.color.forEach((r) => r.forEach((v) => { if (v !== null) { cmin = Math.min(cmin, v); cmax = Math.max(cmax, v); } }));
+  s.size.forEach((r) => r.forEach((v) => { if (v !== null) smax = Math.max(smax, v); }));
+  const rad = (v: number | null) => (v === null || v <= 0 ? 0 : 1.5 + (Math.min(cw, ch) / 2 - 2) * Math.sqrt(v / (smax || 1)));
+  return (
+    <div>
+      <div className="scatter-legend"><span className="muted small">Dot size: {s.sizeLabel} · colour: {s.colorLabel}</span>
+        <span className="spacer" /><button type="button" className="secondary small-btn" onClick={() => savePng(svg.current, name)}>Save view (PNG)</button></div>
+      <div ref={ref} className="chart-wrap" style={{ overflowX: "auto" }}>
+        <svg ref={svg} width={width} height={height} xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: "system-ui, sans-serif", fontSize: 11 }}>
+          <rect width={width} height={height} fill={C.surface} />
+          {s.rows.map((r, i) => <g key={r}>
+            <line x1={M.l} x2={M.l + cw * s.cols.length} y1={M.t + i * ch + ch / 2} y2={M.t + i * ch + ch / 2} stroke={C.border} />
+            <text x={M.l - 6} y={M.t + i * ch + ch / 2 + 4} textAnchor="end" fill={C.text}>{r}</text></g>)}
+          {s.cols.map((c, j) => <text key={c} transform={`translate(${M.l + j * cw + cw / 2},${M.t + ch * s.rows.length + 8}) rotate(-55)`} textAnchor="end" fill={C.text}>{c}</text>)}
+          {s.size.map((r, i) => r.map((v, j) => (
+            <circle key={`${i}-${j}`} cx={M.l + j * cw + cw / 2} cy={M.t + i * ch + ch / 2} r={rad(v)}
+              fill={scaleColour(s.color[i][j], cmin, cmax, "sequential", false)} stroke={C.text} strokeWidth={0.4}
+              onMouseMove={(e) => { const b = ref.current!.getBoundingClientRect(); setTip({ x: e.clientX - b.left, y: e.clientY - b.top, w,
+                body: <><strong>{s.cols[j]}</strong> <span className="muted">in</span> <strong>{s.rows[i]}</strong>
+                  <div>{s.sizeLabel}: {fmt(v)}</div><div>{s.colorLabel}: {fmt(s.color[i][j])}</div>{s.text?.[i]?.[j] && <div className="muted">{s.text[i][j]}</div>}</> }); }}
+              onMouseLeave={() => setTip(null)} />)))}
+        </svg>
+        <Tip tip={tip} />
+      </div>
+    </div>
+  );
+}
+
+// ---- Small multiples: one small chart per item -------------------------------------------------------------
+function Grid({ s, name, source }: { s: GridSpec & ChartSpec; name: string; source?: string }) {
+  return (
+    <div className="chart-grid">
+      {s.items.map((it) => (
+        <div key={it.name} className="chart-grid-item">
+          <strong className="small">{it.name}</strong>
+          <Chart spec={{ ...it.spec, height: it.spec.height ?? 260 }} name={`${name}_${it.name.replace(/[^A-Za-z0-9]+/g, "_")}`} source={source} />
+        </div>))}
+    </div>
   );
 }
 
@@ -487,6 +557,9 @@ export default function Chart({ spec, name, source }: { spec: ChartSpec; name: s
   let body: ReactNode;
   switch (spec.type) {
     case "panels": body = <Panels s={spec} name={name} source={source} />; break;
+    case "dotgrid": body = <DotGrid s={spec} name={name} />; break;
+    case "grid": body = <Grid s={spec} name={name} source={source} />; break;
+    case "message": body = <p className="notice info" style={{ margin: 0 }}>{spec.text}</p>; break;
     case "umap": body = <UmapFromServer s={spec} source={source} />; break;
     case "bar": body = <Bar s={spec} name={name} />; break;
     case "heatmap": body = <Heatmap s={spec} name={name} />; break;
