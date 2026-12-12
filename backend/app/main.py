@@ -332,6 +332,12 @@ def run_figspec(job_id: str, rel: str, request: Request) -> Response:
     return _figspec(request, rd, rel)
 
 
+@app.get("/api/runs/{job_id}/viz/{name}")
+def run_viz(job_id: str, name: str, request: Request) -> Response:
+    """New figures (not drawn by the code bank), some for a gene or gene set: ?gene=, ?genes=, ?folder=&pathway=, ?kind="""
+    return _plot_json(request, figspecs.viz("bulk", _run_dir_or_404(job_id), name, dict(request.query_params)))
+
+
 @app.get("/api/runs/{job_id}/plot/de")
 def run_plot_de(job_id: str, request: Request) -> Response:
     try:
@@ -1053,6 +1059,12 @@ def sc_plot_umap(jid: str, request: Request) -> Response:
 @app.get("/api/sc/jobs/{jid}/plot/de")
 def sc_plot_de(jid: str, cell_type: str, request: Request) -> Response:
     return _plot_json(request, _sc(plots.sc_de, jid, cell_type))
+
+
+@app.get("/api/sc/jobs/{jid}/viz/{name}")
+def sc_viz(jid: str, name: str, request: Request) -> Response:
+    rd = _sc(lambda j: singlecell.run_dir(singlecell._job_dir(j)) or (_ for _ in ()).throw(KeyError(j)), jid)
+    return _plot_json(request, figspecs.viz("sc", rd, name, dict(request.query_params)))
 
 
 @app.get("/api/sc/jobs/{jid}/figspec/{rel:path}")
