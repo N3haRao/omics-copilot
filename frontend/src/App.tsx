@@ -11,10 +11,11 @@ import Igv from "./pages/Igv";
 import OmicsHome from "./pages/OmicsHome";
 import SingleCell from "./pages/SingleCell";
 import ScRun from "./pages/ScRun";
+import { CopilotProvider } from "./components/Copilot";
 
 export default function App() {
   return (
-    <>
+    <CopilotProvider>
       <header className="topbar">
         <Link to="/" className="brand">Omics Copilot</Link>
         <nav>
@@ -44,6 +45,6 @@ export default function App() {
           <Route path="*" element={<p>Page not found. <Link to="/">Go to the start page</Link>.</p>} />
         </Routes>
       </main>
-    </>
+    </CopilotProvider>
   );
 }
