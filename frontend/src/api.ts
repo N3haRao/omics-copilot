@@ -481,6 +481,21 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+// Data behind the interactive plots (one list per field)
+export type DePoints = {
+  n: number; gene_id: string[]; label: string[]; name: string[]; log2fc: number[]; padj: (number | null)[];
+  pvalue: (number | null)[]; base_mean: (number | null)[]; direction: string[]; padj_cutoff: number; log2fc_cutoff: number;
+  cell_type?: string;
+};
+export type PcaPoints = {
+  samples: string[]; pcs: Record<string, (number | null)[]>; metadata: Record<string, string[]>;
+  percent_variance: Record<string, number | null>;
+};
+export type UmapPoints = {
+  n_cells: number; n_total: number; x: number[]; y: number[];
+  colour_by: Record<string, { levels: string[]; codes: number[] }>;
+};
+
 export const api = {
   examples: () => request<Example[]>("/api/examples"),
   useExample: (name: string) => request<Upload>(`/api/examples/${name}`, { method: "POST" }),
@@ -496,8 +511,8 @@ export const api = {
   startRun: (uploadId: string, s: Settings, origin?: SetupOrigin) =>
     request<Job>("/api/runs", json({ upload_id: uploadId, ...s, setup_origin: origin ?? null })),
   setupChat: (id: string) => request<SetupChatState>(`/api/uploads/${id}/setup-chat`),
-  sendSetupChat: (id: string, text: string, current?: Settings) =>
-    request<SetupChatState>(`/api/uploads/${id}/setup-chat`, json({ text, current: current ?? null })),
+  sendSetupChat: (id: string, text: string, current?: Settings, model?: ChatModelId) =>
+    request<SetupChatState>(`/api/uploads/${id}/setup-chat`, json({ text, current: current ?? null, model: model ?? null })),
   resetSetupChat: (id: string) => request<SetupChatState>(`/api/uploads/${id}/setup-chat`, { method: "DELETE" }),
   agentStatus: () => request<{ available: boolean; model: string; detail: string }>("/api/agent/status"),
   agentSetup: (id: string, condition?: string) =>
@@ -543,6 +558,8 @@ export const api = {
   run: (id: string) => request<Job>(`/api/runs/${id}`),
   cancel: (id: string) => request<Job>(`/api/runs/${id}/cancel`, { method: "POST" }),
   results: (id: string) => request<Results>(`/api/runs/${id}/results`),
+  plotDe: (id: string) => request<DePoints>(`/api/runs/${id}/plot/de`),
+  plotPca: (id: string) => request<PcaPoints>(`/api/runs/${id}/plot/pca`),
   de: (id: string, q: Record<string, string | number>) =>
     request<DeTable>(`/api/runs/${id}/de?` + new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)]))),
   enrichment: (id: string, folder: string, kind: string) =>
@@ -601,20 +618,39 @@ export const api = {
       return request<{ upload_id: string; path: string; kind: "tenx" | "rds" }>("/api/sc/uploads", { method: "POST", body: form });
     },
     inspect: (input: ScInput) => request<ScInputInfo>("/api/sc/inspect", json(input)),
-    assist: (samples: ScSample[], messages: ScMessage[], current: Partial<ScSpec>) =>
-      request<ScProposal>("/api/sc/assist", json({ samples, messages, current })),
+    assist: (samples: ScSample[], messages: ScMessage[], current: Partial<ScSpec>, model?: ChatModelId) =>
+      request<ScProposal>("/api/sc/assist", json({ samples, messages, current, model: model ?? null })),
     check: (spec: ScSpec) => request<{ ok: boolean; lines: { status: "pass" | "note" | "fail"; text: string }[] }>("/api/sc/check", json(spec)),
     start: (spec: ScSpec) => request<ScJob>("/api/sc/jobs", json(spec)),
     jobs: () => request<ScJob[]>("/api/sc/jobs"),
     job: (id: string) => request<ScOverview>(`/api/sc/jobs/${id}`),
     cancel: (id: string) => request<ScJob>(`/api/sc/jobs/${id}/cancel`, { method: "POST" }),
+    plotUmap: (id: string) => request<UmapPoints>(`/api/sc/jobs/${id}/plot/umap`),
+    plotDe: (id: string, cellType: string) =>
+      request<DePoints>(`/api/sc/jobs/${id}/plot/de?` + new URLSearchParams({ cell_type: cellType })),
     de: (id: string, cellType: string, q = "", significant = false) =>
       request<{ cell_type: string; total: number; rows: ScDeRow[] }>(
         `/api/sc/jobs/${id}/de?` + new URLSearchParams({ cell_type: cellType, q, significant: String(significant) })),
     chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`),
-    ask: (id: string, question: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, json({ question })),
+    ask: (id: string, question: string, model?: ChatModelId) =>
+      request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, json({ question, model: model ?? null })),
+    resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, { method: "DELETE" }),
+  },
+  copilot: {
+    status: () => request<CopilotStatus>("/api/copilot/status"),
+    guide: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
+      request<{ text: string; actions: CopilotAction[]; model: string | null }>("/api/copilot/guide", json({ message, page, history, model })),
+    run: (id: string) => request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`),
+    ask: (id: string, question: string, model: ChatModelId) =>
+      request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, json({ question, model })),
+    reset: (id: string) => request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, { method: "DELETE" }),
   },
 };
+
+// The chat panel
+export type ChatModelId = "ollama" | "claude";
+export type CopilotStatus = Record<ChatModelId, { available: boolean; model: string; detail: string }>;
+export type CopilotAction = { label: string; action: string };
 
 export interface DataType {
   id: string; title: string; status: "ready" | "not_installed" | "coming"; path: string | null; description: string; why?: string | null; runs?: number;

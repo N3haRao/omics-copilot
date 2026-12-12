@@ -11,8 +11,8 @@ class ScriptedLLM:
         self.name = name
         self.calls: list[dict] = []
 
-    def chat_json(self, system: str, user: str, schema: dict) -> dict:
-        self.calls.append({"system": system, "user": user, "schema": schema})
+    def chat_json(self, system: str, user: str, schema: dict, max_tokens: int | None = None) -> dict:
+        self.calls.append({"system": system, "user": user, "schema": schema, "max_tokens": max_tokens})
         if callable(self.answers):
             return self.answers(system, user, schema)
         if not self.answers:

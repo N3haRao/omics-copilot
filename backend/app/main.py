@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
-from . import code_bundle, codebank, comparisons, extras, fastq, geo, igv, report, results, secrets_store, server_files, singlecell, uploads
+from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, plots, report, results, secrets_store, server_files, singlecell, uploads
 from .config import settings
 from .jobs import jobs
 from .chat import model as chat_model
@@ -45,6 +45,17 @@ app = FastAPI(title="Omics Copilot", version="0.1.0", lifespan=lifespan)
 
 def _not_found(what: str):
     raise HTTPException(status_code=404, detail=f"{what} not found.")
+
+
+def _plot_json(request: Request, data: dict) -> Response:
+    """Plot data (every gene, every cell) is large JSON that compresses ~5x. Compressed here, not with a site-wide
+    middleware, so file downloads and IGV's byte-range requests are left untouched."""
+    import gzip as _gzip
+    body = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+    if "gzip" in request.headers.get("accept-encoding", "") and len(body) > 2000:
+        return Response(_gzip.compress(body, 5), media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(body, media_type="application/json")
 
 
 # ---- System ---------------------------------------------------------------------------
@@ -193,15 +204,17 @@ def agent_explain_check(upload_id: str) -> dict:
 
 
 # ---- Setup chat (open-weight model) -------------------------------------------------------------
-def _setup_chat(upload_id: str) -> SetupChat:
+def _setup_chat(upload_id: str, model: str | None = None) -> SetupChat:
     try:
-        return SetupChat(uploads.upload_dir(upload_id), uploads.record(upload_id))
+        return SetupChat(uploads.upload_dir(upload_id), uploads.record(upload_id),
+                         llm=copilot.llm_for(model) if model == "claude" else None)
     except KeyError:
         _not_found("Upload")
 
 
 class SetupMessage(BaseModel):
     text: str = Field(default="", max_length=8000)
+    model: str | None = None  # "ollama" (default) or "claude", from the chat panel
     current: dict | None = None  # the setup card as the user left it
 
 
@@ -213,7 +226,7 @@ def get_setup_chat(upload_id: str) -> dict:
 @app.post("/api/uploads/{upload_id}/setup-chat")
 def send_setup_chat(upload_id: str, body: SetupMessage) -> dict:
     """The user's message; returns the conversation with the assistant's reply and the new setup."""
-    return _setup_chat(upload_id).send(body.text, body.current)
+    return _setup_chat(upload_id, body.model).send(body.text, body.current)
 
 
 @app.delete("/api/uploads/{upload_id}/setup-chat")
@@ -301,6 +314,44 @@ def run_de(job_id: str, search: str = "", direction: str = "all", sort: str = "p
                                 order=order, page=page, page_size=page_size)
     except KeyError:
         _not_found("Differential expression table")
+
+
+def _figspec(request: Request, base: Path, rel: str) -> Response:
+    """The interactive version of a code bank figure: the chart description built from the table it was drawn from.
+    Callers first pass the figure through the same safe-file check as the image, so only existing figures are read."""
+    return _plot_json(request, figspecs.spec(base, rel))
+
+
+@app.get("/api/runs/{job_id}/figspec/{rel:path}")
+def run_figspec(job_id: str, rel: str, request: Request) -> Response:
+    rd = _run_dir_or_404(job_id)
+    try:
+        results.safe_path(rd, rel)
+    except KeyError:
+        _not_found("Figure")
+    return _figspec(request, rd, rel)
+
+
+@app.get("/api/runs/{job_id}/viz/{name}")
+def run_viz(job_id: str, name: str, request: Request) -> Response:
+    """New figures (not drawn by the code bank), some for a gene or gene set: ?gene=, ?genes=, ?folder=&pathway=, ?kind="""
+    return _plot_json(request, figspecs.viz("bulk", _run_dir_or_404(job_id), name, dict(request.query_params)))
+
+
+@app.get("/api/runs/{job_id}/plot/de")
+def run_plot_de(job_id: str, request: Request) -> Response:
+    try:
+        return _plot_json(request, plots.bulk_de(_run_dir_or_404(job_id)))
+    except KeyError:
+        _not_found("Differential expression table")
+
+
+@app.get("/api/runs/{job_id}/plot/pca")
+def run_plot_pca(job_id: str, request: Request) -> Response:
+    try:
+        return _plot_json(request, plots.bulk_pca(_run_dir_or_404(job_id)))
+    except KeyError:
+        _not_found("PCA coordinates")
 
 
 @app.get("/api/runs/{job_id}/enrichment/{collection}/{kind}")
@@ -690,6 +741,16 @@ def extra_file(job_id: str, module: str, rel: str, download: bool = False):
                         content_disposition_type="attachment" if download else "inline")
 
 
+@app.get("/api/runs/{job_id}/extras/{module}/figspec/{rel:path}")
+def extra_figspec(job_id: str, module: str, rel: str, request: Request) -> Response:
+    d = _extra_dir(job_id, module)
+    try:
+        extras.safe_file(d, rel)
+    except KeyError:
+        _not_found("Figure")
+    return _figspec(request, extras.run_dir_of(d), rel)
+
+
 @app.get("/api/runs/{job_id}/extras/{module}/download")
 def extra_download(job_id: str, module: str):
     try:
@@ -854,6 +915,16 @@ def comparison_file(cid: str, rel: str, download: bool = False):
                         content_disposition_type="attachment" if download else "inline")
 
 
+@app.get("/api/comparisons/{cid}/figspec/{rel:path}")
+def comparison_figspec(cid: str, rel: str, request: Request) -> Response:
+    d = _comparison_dir(cid)
+    try:
+        comparisons.safe_file(d, rel)
+    except KeyError:
+        _not_found("Figure")
+    return _figspec(request, comparisons.run_dir_of(d), rel)
+
+
 @app.get("/api/comparisons/{cid}/download")
 def comparison_download(cid: str):
     try:
@@ -907,6 +978,8 @@ def data_types() -> list[dict]:
          "why": sc["why"], "runs": len(singlecell.sc_jobs.all())},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
+        {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
+         "description": "Chromatin accessibility: alignment, peaks, differential accessibility, motifs. Comes with its own code bank."},
     ]
 
 
@@ -939,11 +1012,13 @@ class ScAssist(BaseModel):
     samples: list[dict]
     messages: list[dict] = []
     current: dict = {}
+    model: str | None = None
 
 
 @app.post("/api/sc/assist")
 def sc_assist(body: ScAssist) -> dict:
-    return singlecell.assist(body.samples, body.messages, body.current)
+    return singlecell.assist(body.samples, body.messages, body.current,
+                             llm=copilot.llm_for(body.model) if body.model == "claude" else None)
 
 
 @app.post("/api/sc/check")
@@ -976,6 +1051,28 @@ def sc_de(jid: str, cell_type: str, q: str = "", significant: bool = False, limi
     return _sc(singlecell.de_table, jid, cell_type, q, significant, min(max(limit, 1), 2000))
 
 
+@app.get("/api/sc/jobs/{jid}/plot/umap")
+def sc_plot_umap(jid: str, request: Request) -> Response:
+    return _plot_json(request, _sc(plots.sc_umap, jid))
+
+
+@app.get("/api/sc/jobs/{jid}/plot/de")
+def sc_plot_de(jid: str, cell_type: str, request: Request) -> Response:
+    return _plot_json(request, _sc(plots.sc_de, jid, cell_type))
+
+
+@app.get("/api/sc/jobs/{jid}/viz/{name}")
+def sc_viz(jid: str, name: str, request: Request) -> Response:
+    rd = _sc(lambda j: singlecell.run_dir(singlecell._job_dir(j)) or (_ for _ in ()).throw(KeyError(j)), jid)
+    return _plot_json(request, figspecs.viz("sc", rd, name, dict(request.query_params)))
+
+
+@app.get("/api/sc/jobs/{jid}/figspec/{rel:path}")
+def sc_figspec(jid: str, rel: str, request: Request) -> Response:
+    _sc(singlecell.safe_file, jid, rel)
+    return _figspec(request, singlecell.run_dir(singlecell._job_dir(jid)), rel)
+
+
 @app.get("/api/sc/jobs/{jid}/files/{rel:path}")
 def sc_file(jid: str, rel: str, download: bool = False):
     p = _sc(singlecell.safe_file, jid, rel)
@@ -997,6 +1094,7 @@ def sc_object(jid: str):
 
 class ScQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
 
 
 @app.get("/api/sc/jobs/{jid}/chat")
@@ -1004,9 +1102,57 @@ def sc_chat_get(jid: str) -> dict:
     return {"transcript": _sc(singlecell.transcript, jid)}
 
 
+@app.delete("/api/sc/jobs/{jid}/chat")
+def sc_chat_reset(jid: str) -> dict:
+    p = _sc(singlecell._job_dir, jid) / "chat.json"
+    p.unlink(missing_ok=True)
+    return {"transcript": []}
+
+
 @app.post("/api/sc/jobs/{jid}/chat")
 def sc_chat(jid: str, body: ScQuestion) -> dict:
-    return _sc(singlecell.chat, jid, body.question)
+    return _sc(singlecell.chat, jid, body.question, copilot.llm_for(body.model) if body.model == "claude" else None)
+
+
+# ---- Chat panel (docked on every page) --------------------------------------------------------------
+@app.get("/api/copilot/status")
+def copilot_status() -> dict:
+    return copilot.status()
+
+
+class GuideMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    page: str = Field(default="/", max_length=300)
+    history: list[dict] = []
+    model: str | None = None
+
+
+@app.post("/api/copilot/guide")
+def copilot_guide(body: GuideMessage) -> dict:
+    return copilot.guide(body.message, body.history[-8:], body.page, body.model)
+
+
+class RunQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+
+
+@app.get("/api/runs/{job_id}/copilot")
+def run_copilot_get(job_id: str) -> dict:
+    _run_dir_or_404(job_id)
+    return {"transcript": copilot.bulk_transcript(job_id)}
+
+
+@app.post("/api/runs/{job_id}/copilot")
+def run_copilot(job_id: str, body: RunQuestion) -> dict:
+    _run_dir_or_404(job_id)
+    return copilot.bulk_chat(job_id, body.question.strip(), body.model)
+
+
+@app.delete("/api/runs/{job_id}/copilot")
+def run_copilot_reset(job_id: str) -> dict:
+    _run_dir_or_404(job_id)
+    return copilot.reset_bulk(job_id)
 
 
 # ---- Frontend (built React app) ---------------------------------------------------------------

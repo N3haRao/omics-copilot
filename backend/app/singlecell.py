@@ -636,7 +636,7 @@ FIGURES = [
     ("SC09_pseudobulk_de/de_genes_per_cell_type.png", "Genes per cell type", "Significant genes per cell type (pseudobulk DESeq2)."),
     ("SC09_pseudobulk_de/top_genes_heatmap.png", "Top genes", "log2 fold change of each cell type's top genes, across cell types."),
     ("SC06_markers/markers_dotplot.png", "Marker genes", "Top 3 marker genes of each cluster (they describe clusters, not the groups)."),
-    ("SC02_cell_qc/qc_violins.png", "Cell QC", "UMIs, genes and % mitochondrial per sample; orange marks: the limits used."),
+    ("SC02_cell_qc/qc_violins.png", "Cell QC", "UMIs, genes and % mitochondrial per sample, and the QC limits used (in the code bank figure: orange marks; interactive: in the tooltip)."),
     ("SC02_cell_qc/qc_scatter.png", "UMIs vs genes", "Each cell, coloured by % mitochondrial UMIs."),
     ("SC03_doublets/doublet_rates.png", "Doublets", "Doublets called per sample (bar) and the rate expected from the number of cells (line)."),
     ("SC04_normalise_integrate/pca_elbow.png", "PCA", "Variance per component; the dashed line marks the components used."),
@@ -819,36 +819,151 @@ def seurat_object(job_id: str) -> Path:
 CHAT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}},
                "required": ["answer"]}
 CHAT_PROMPT = """You answer questions about one finished single-cell RNA-seq analysis made with the lab's code bank (scrna module).
-You get the analysis's own results (JSON) and the question. Answer in JSON: "answer" (plain prose, short paragraphs, numbers
-from the results) and "files" (the result files the answer comes from).
+You get a summary of the analysis's own results (JSON), lookups for what the question names, and the question.
+Answer in JSON: "answer" (plain prose, at most about 150 words, numbers from the results; say each fact once) and
+"files" (the result files the answer comes from).
+How to read the results:
+- "which_respond_most": the code bank's ranking of cell types by number of significant genes, as a sentence. For questions
+  such as which cell types respond most, answer from it: number 1 there is the cell type with the most significant genes.
+- "de_ranking": the same ranking with each cell type's up / down counts and top genes.
+- "gene_lookup": a gene the question names, in every cell type where it was tested (log2FC, padj, significant). A cell type
+  missing there did not test that gene (too few counts) or was not tested at all ("not_tested").
+- "cell_type_lookup": the top genes of a cell type the question names.
 Rules:
-- Use only the results given. If they do not answer the question, say so and say which file or rerun would.
+- Use only these results. If they do not answer the question, say so and name the tab or file that would.
 - Cell types are the code bank's (SingleR, step SC07): explain them, never relabel a cluster or call cells something else.
-  If a label looks doubtful, say what the markers show and suggest another reference or settings; do not assign a new type.
-- Findings about samples (poor quality, outliers) come only from the QC flags (step SC02).
-- Differential expression is pseudobulk per cell type (samples are the replicates); positive log2FoldChange = higher in the
-  test group. Do not recompute statistics or suggest per-cell tests.
+- Findings about samples (poor quality, outliers) come only from "qc.flags" (step SC02).
+- Positive log2FC = higher in the test group. Do not recompute statistics or suggest per-cell tests.
 - Do not invent genes, numbers or cell types."""
+# An 8k-token model window holds the instructions, this context and the answer: the context stays under about 4-5k tokens.
+CHAT_BUDGET_CHARS = int(os.environ.get("SC_CHAT_BUDGET_CHARS", "14000"))
+GENE_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9.\-]{1,19}")
 
 
-def chat_context(job_id: str) -> dict:
+def _r(x, d=3):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return x
+    return float(f"{v:.{d}g}")
+
+
+def chat_context(job_id: str, question: str = "") -> dict:
+    """What the chat model gets: a compact summary of the run, plus lookups for the genes and cell types the question
+    names (from the full tables), kept under CHAT_BUDGET_CHARS so it always fits the model's window."""
     ov = overview(job_id)
+    cfg = ov.get("config") or {}
     pb = ov.get("pseudobulk") or {}
+    s = ov.get("summary") or {}
+    ranking = sorted(((k, v) for k, v in (pb.get("cell_types") or {}).items()), key=lambda kv: -kv[1].get("n_significant", 0))
+    as_list = lambda x: x if isinstance(x, list) else ([] if x is None else [x])  # noqa: E731
+    ctx = {
+        "which_respond_most": ranking_sentence(ranking),
+        "comparison": f"{cfg.get('test_level')} (test) vs {cfg.get('reference_level')} (reference)",
+        "design": "paired by donor" if cfg.get("covariates") else "unpaired",
+        "samples": {g: sum(1 for x in ov["groups"].values() if x == g) for g in sorted(set(ov["groups"].values()))},
+        "cells": s.get("cells"),
+        "clusters": [f"cluster {r['cluster']}: {r['cell_type']} ({r['n_cells']} cells, {round(100 * float(r['fraction'] or 0))}% with this label)"
+                     for r in ov.get("cell_types_per_cluster") or []],
+        "cluster_markers": {k: as_list(v)[:5] for k, v in ((ov.get("markers") or {}).get("top_markers") or {}).items()},
+        "de_rule": pb.get("significance_rule"),
+        "de_ranking": [{"cell_type": k, "significant": v.get("n_significant"), "up": v.get("n_up"), "down": v.get("n_down"),
+                        "cells": v.get("n_cells"), "top_up": as_list(v.get("top_up"))[:5], "top_down": as_list(v.get("top_down"))[:5]}
+                       for k, v in ranking],
+        "not_tested": pb.get("not_tested") or {},
+        "composition": [{"cell_type": r["cell_type"], "ratio_test_vs_reference": _r(r.get("ratio_test_vs_reference")), "fdr": _r(r.get("fdr")),
+                         "change": r.get("direction")} for r in ov.get("composition_test") or []] or (ov.get("composition") or {}).get("reason"),
+        "qc": {"rule": (ov.get("qc") or {}).get("rule"), "flags": [f["message"] for f in as_list((ov.get("qc") or {}).get("flags"))],
+               "per_sample": {r["sample_id"]: f"{r['cells_before']} -> {r['cells_after']} cells" for r in ov.get("qc_per_sample") or []}},
+        "doublets": {k: (ov.get("doublets") or {}).get(k) for k in ("method", "n_doublets", "doublet_rate")},
+        "cell_type_reference": (ov.get("cell_types") or {}).get("reference"),
+    }
+    # lookups for what the question names
     rd = run_dir(_job_dir(job_id))
-    top = {}
-    if rd:
-        for r in _csv(rd / "SC09_pseudobulk_de" / "pseudobulk_de_significant.csv"):
-            lst = top.setdefault(r["cell_type"], [])
-            if len(lst) < 25:
-                lst.append({"gene": r["gene"], "log2FC": r["log2FoldChange"], "padj": r["padj"]})
-    return {"comparison": f"{(ov.get('config') or {}).get('test_level')} vs {(ov.get('config') or {}).get('reference_level')}",
-            "samples": {s: {"group": ov["groups"].get(s), **({"donor": ov["donors"][s]} if ov.get("donors") else {})} for s in ov["samples"]},
-            "summary": ov.get("summary"), "qc_per_sample": ov.get("qc_per_sample"), "qc_flags": (ov.get("qc") or {}).get("flags"),
-            "doublets": ov.get("doublets"), "clusters": ov.get("clusters"),
-            "cell_types_per_cluster": ov.get("cell_types_per_cluster"), "cluster_markers": (ov.get("markers") or {}).get("top_markers"),
-            "composition_test": ov.get("composition_test"),
-            "pseudobulk": {k: v for k, v in pb.items() if k != "cell_types"} | {"cell_types": pb.get("cell_types")},
-            "top_significant_genes_per_cell_type": top, "methods": ov.get("methods_md")}
+    rows = _csv(rd / "SC09_pseudobulk_de" / "pseudobulk_de_all.csv") if rd else []
+    genes = {r["gene"].upper(): r["gene"] for r in rows}
+    asked = []
+    for t in GENE_TOKEN.findall(question):
+        if (any(c.isdigit() for c in t) or t.isupper()) and t.upper() in genes and genes[t.upper()] not in asked:
+            asked.append(genes[t.upper()])
+    if asked:
+        ctx["gene_lookup"] = {g: [{"cell_type": r["cell_type"], "log2FC": _r(r["log2FoldChange"]), "padj": _r(r["padj"]),
+                                   "significant": r["significant"] == "TRUE"} for r in rows if r["gene"] == g] for g in asked[:8]}
+    q = question.lower()
+    names = [k for k, _ in ranking] or list(dict.fromkeys(r["cell_type"] for r in rows))
+    types = [k for k in names if k.lower() in q or k.lower().rstrip("s") in q or k.lower().split()[0].rstrip("s") in q.split()]
+    if types:
+        look = {}
+        for ct in types[:2]:
+            sig = [r for r in rows if r["cell_type"] == ct and r["significant"] == "TRUE"]
+            up = sorted((r for r in sig if float(r["log2FoldChange"]) > 0), key=lambda r: float(r["padj"] or 1))
+            dn = sorted((r for r in sig if float(r["log2FoldChange"]) < 0), key=lambda r: float(r["padj"] or 1))
+            look[ct] = {"up": [f"{r['gene']} ({_r(r['log2FoldChange'])})" for r in up[:30]],
+                        "down": [f"{r['gene']} ({_r(r['log2FoldChange'])})" for r in dn[:15]]}
+        ctx["cell_type_lookup"] = look
+    # keep it under the budget: drop the least needed parts first
+    for trim in (lambda c: c["qc"].pop("per_sample", None),
+                 lambda c: c.update(cluster_markers={k: v[:3] for k, v in c["cluster_markers"].items()}),
+                 lambda c: [v.update(up=v["up"][:15], down=v["down"][:8]) for v in (c.get("cell_type_lookup") or {}).values()],
+                 lambda c: [r.update(top_up=r["top_up"][:3], top_down=r["top_down"][:3]) for r in c["de_ranking"]],
+                 lambda c: c.pop("cluster_markers", None),
+                 lambda c: c.update(gene_lookup=dict(list((c.get("gene_lookup") or {}).items())[:3])) if c.get("gene_lookup") else None):
+        if len(json.dumps(ctx, default=str)) <= CHAT_BUDGET_CHARS:
+            break
+        trim(ctx)
+    return ctx
+
+
+def ranking_sentence(ranking: list) -> str:
+    if not ranking:
+        return "Differential expression was not tested, so there is no ranking."
+    parts = [f"{i}. {k}: {v.get('n_significant', 0):,} significant genes ({v.get('n_up', 0):,} up, {v.get('n_down', 0):,} down)"
+             for i, (k, v) in enumerate(ranking, 1)]
+    return "Ranked by number of significant genes (most first): " + "; ".join(parts) + "."
+
+
+MOST_CLAIM = re.compile(r"\b(respond(?:s|ed|ing)?\s+(?:the\s+)?(?:most|strongest)|strongest\s+response|most\s+(?:responsive|affected|changed|"
+                        r"significant|differentially\s+expressed|DEGs?)|highest\s+number\s+of|largest\s+number\s+of|most\s+(?:genes|DEGs))\b", re.I)
+
+
+def ranking_problems(text: str, ranking: list) -> list[str]:
+    """Sentences that put another cell type first than the code bank's ranking (by number of significant genes)."""
+    if not ranking:
+        return []
+    from .agents.claims import NEGATION, split
+    first, top = ranking[0][0], ranking[0][1]
+    names = sorted((k for k, _ in ranking), key=len, reverse=True)
+    out = []
+    for sentence in split(text):
+        if not MOST_CLAIM.search(sentence) or NEGATION.search(sentence):
+            continue
+        named = []
+        rest = sentence
+        for k in names:                                   # longest names first: "mixed (CD4+ T cells)" before "CD4+ T cells"
+            if k.lower() in rest.lower():
+                named.append(k)
+                rest = re.sub(re.escape(k), " ", rest, flags=re.I)
+        if named and first not in named:
+            n = dict(ranking)[named[0]].get("n_significant", 0)
+            out.append(f"{named[0]} has {n:,} significant genes; the code bank's ranking puts {first} first ({top.get('n_significant', 0):,})")
+    return out
+
+
+def dedupe_answer(text: str) -> str:
+    """A small model can get stuck repeating itself: keep each sentence once, and stop where the repeating starts."""
+    from .agents.claims import split
+    seen, out, repeats = set(), [], 0
+    for sentence in split(text):
+        key = re.sub(r"\W+", " ", sentence.lower()).strip()
+        if key in seen:
+            repeats += 1
+            if repeats >= 3:
+                break
+            continue
+        seen.add(key)
+        out.append(sentence)
+    joined = " ".join(out)
+    return joined + (" (The answer started repeating itself and was shortened.)" if repeats >= 3 else "")
 
 
 CELLTYPE_CLAIM = re.compile(r"\bcluster\s+(\d+)\s+(?:is|are|looks?\s+like|appears?\s+to\s+be|represents?|consists?\s+of|contains?)\s+"
@@ -893,11 +1008,12 @@ def chat(job_id: str, question: str, llm=None) -> dict:
     if llm is None:
         from .llm.factory import executor_llm
         llm = executor_llm()
-    ctx = chat_context(job_id)
-    history = [{"from": m["role"], "text": m["text"]} for m in transcript[-8:-1] if m["role"] in ("user", "assistant")]
+    ctx = chat_context(job_id, question)
+    history = [{"from": m["role"], "text": m["text"][:400]} for m in transcript[-5:-1] if m["role"] in ("user", "assistant")]
     try:
-        a = llm.chat_json(CHAT_PROMPT, json.dumps({"results": ctx, "earlier": history, "question": question}, default=str), CHAT_SCHEMA)
-        answer = str(a.get("answer") or "").strip()
+        a = llm.chat_json(CHAT_PROMPT, json.dumps({"results": ctx, "earlier": history, "question": question}, default=str), CHAT_SCHEMA,
+                          max_tokens=700)
+        answer = dedupe_answer(str(a.get("answer") or "").strip())
         files = [str(f) for f in a.get("files") or []][:8]
         msg = {"role": "assistant", "text": answer, "files": files, "model": getattr(llm, "name", "assistant"), "at": _now()}
     except Exception as e:  # noqa: BLE001
@@ -906,15 +1022,23 @@ def chat(job_id: str, question: str, llm=None) -> dict:
     transcript.append(msg)
     if answer:
         from .agents.claims import note, unsupported
-        problems = celltype_problems(answer, ctx.get("cell_types_per_cluster") or [])
+        ov = overview(job_id)
+        per_cluster = ov.get("cell_types_per_cluster") or []
+        problems = celltype_problems(answer, per_cluster)
+        ranking = sorted(((k, v) for k, v in ((ov.get("pseudobulk") or {}).get("cell_types") or {}).items()),
+                         key=lambda kv: -kv[1].get("n_significant", 0))
+        rank_problems = ranking_problems(answer, ranking)
         sf = sample_flags(job_id)
         found = unsupported(answer, sf)
-        if problems or found:
-            labels = "; ".join(f"{r['cluster']}: {r['cell_type']}" for r in ctx.get("cell_types_per_cluster") or [])
+        if problems or found or rank_problems:
+            labels = "; ".join(f"{r['cluster']}: {r['cell_type']}" for r in per_cluster)
             text = []
             if problems:
                 text.append("Guardrail: this answer names cell types the code bank did not assign (" + "; ".join(problems) +
                             "). Treat it as the assistant's own reading of the markers, not a result. The code bank's labels (SingleR): " + labels + ".")
+            if rank_problems:
+                text.append("Guardrail: this answer does not match the code bank's ranking (" + "; ".join(rank_problems) + "). "
+                            + ranking_sentence(ranking))
             if found:
                 text.append(note(found, sf))
             transcript.append({"role": "guardrail", "text": " ".join(text), "at": _now()})

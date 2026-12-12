@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { FigureCards } from "./FigureCard";
+import { type ReactNode } from "react";
 import type { Check, Figure as FigureT } from "../api";
 import { fileUrl } from "../api";
 
@@ -69,29 +70,14 @@ export function CheckList({ checks, explain }: { checks: Check[]; explain?: Expl
 }
 
 export function Figures({ jobId, figures }: { jobId: string; figures: FigureT[] }) {
-  const [zoom, setZoom] = useState<string | null>(null);
-  if (!figures.length) return <p className="muted">No figures for this section.</p>;
-  return (
-    <>
-      <div className="figures">
-        {figures.map((f) => (
-          <figure className="figure" key={f.path}>
-            <img src={fileUrl(jobId, f.path)} alt={f.title} loading="lazy" onClick={() => setZoom(f.path)} />
-            <figcaption>
-              <strong>{f.title}</strong>
-              {f.caption}{" "}
-              <a href={fileUrl(jobId, f.path, true)}>Download</a>
-            </figcaption>
-          </figure>
-        ))}
-      </div>
-      {zoom && (
-        <div className="lightbox" onClick={() => setZoom(null)} role="dialog" aria-label="Enlarged figure">
-          <img src={fileUrl(jobId, zoom)} alt="" />
-        </div>
-      )}
-    </>
-  );
+  return <FigureCards empty="No figures for this section." items={figures.map((f) => ({
+    key: f.path, title: f.title, caption: f.caption, png: fileUrl(jobId, f.path), download: fileUrl(jobId, f.path, true) }))} />;
+}
+
+/** Download links for code bank figures whose interactive version is shown elsewhere on the page. */
+export function PngLinks({ jobId, figures, label = "The code bank's figures (PNG)" }: { jobId: string; figures: FigureT[]; label?: string }) {
+  if (!figures.length) return null;
+  return <p className="muted small">{label}: {figures.map((f, i) => <span key={f.path}>{i > 0 && " · "}<a href={fileUrl(jobId, f.path, true)}>{f.title}</a></span>)}</p>;
 }
 
 // Who made a suggestion: the open-weight assistant or the built-in rules

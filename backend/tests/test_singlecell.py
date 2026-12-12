@@ -231,7 +231,8 @@ def test_chat_answers_from_results_and_labels_its_own_findings(env):
     assert [m["role"] for m in t] == ["user", "assistant", "guardrail"]
     assert "cluster 2: the code bank labelled it B cells, not plasma cells" in t[2]["text"] and "d1_ctrl: not flagged" in t[2]["text"]
     ctx = json.loads(llm.calls[0]["user"])
-    assert ctx["results"]["top_significant_genes_per_cell_type"]["Monocytes"][0]["gene"] == "ISG15"
+    assert list(ctx["results"]["cell_type_lookup"]) == ["Monocytes"] and ctx["results"]["cell_type_lookup"]["Monocytes"]["up"] == ["ISG15 (4.1)"]
+    assert llm.calls[0]["max_tokens"] == 700
     t = sc.chat(jid, "and cluster 1?", llm=llm)["transcript"]
     assert t[-1]["role"] == "assistant"                                            # agrees with the code bank: no label
 
@@ -254,3 +255,56 @@ def test_end_to_end_run(env):
     isg = [r for r in sc.de_table(job["id"], ov["cell_types_per_cluster"][0]["cell_type"], q="ISG", only_significant=True)["rows"]]
     assert len(isg) >= 20                                                          # the planted response
     assert any(f["path"].endswith("umap_cell_types.png") for f in ov["figures"])
+
+
+def test_chat_context_fits_the_model_window_and_looks_up_what_is_asked(env):
+    """Qwen's window is 8k tokens: a big run's context once overflowed it, and the model lost the data and looped."""
+    jid = fake_finished(env)
+    rd = sc.run_dir(sc.root() / jid)
+    types = ["CD4+ T cells", "Monocytes", "B cells", "NK cells", "CD8+ T cells", "mixed (CD4+ T cells)"]
+    with open(rd / "SC09_pseudobulk_de" / "pseudobulk_de_all.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["cell_type", "gene", "gene_id", "baseMean", "log2FoldChange", "padj", "pvalue", "significant", "direction"])
+        for ct in types:
+            for i in range(3000):
+                g = "ISG15" if i == 0 else f"GENE{i}-ENSG{i:011d}"
+                w.writerow([ct, g, "E", 100, 3.0 if i < 400 else 0.1, 1e-6 * (i + 1) if i < 400 else 0.5, 1e-8, "TRUE" if i < 400 else "FALSE",
+                            "up" if i < 400 else "not significant"])
+    summ = json.loads((rd / "run_summary.json").read_text())
+    (rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json").write_text(json.dumps({"tested": True, "significance_rule": "padj < 0.05", "cell_types": {
+        ct: {"n_significant": 400 - 10 * i, "n_up": 400 - 10 * i, "n_down": 0, "n_cells": 1000, "top_up": [f"GENE{j}-ENSG{j:011d}" for j in range(10)],
+             "top_down": [], "covariates_used": "donor"} for i, ct in enumerate(types)}}))
+    (rd / "run_summary.json").write_text(json.dumps(summ))
+    for q in ("Which cell types respond most to interferon?", "Is ISG15 up in B cells?", "What changes in monocytes and in NK cells?"):
+        ctx = sc.chat_context(jid, q)
+        assert len(json.dumps(ctx, default=str)) <= sc.CHAT_BUDGET_CHARS
+        assert ctx["de_ranking"][0]["cell_type"] == "CD4+ T cells" and len(ctx["de_ranking"]) == 6
+    ctx = sc.chat_context(jid, "Is ISG15 up in B cells?")
+    assert {r["cell_type"] for r in ctx["gene_lookup"]["ISG15"]} == set(types)
+    assert list(ctx["cell_type_lookup"]) == ["B cells"]
+    assert "gene_lookup" not in sc.chat_context(jid, "Is it up in B cells?")      # "it", "up", "in" are not genes
+
+
+def test_a_looping_answer_is_shortened():
+    loop = "ISG15 is up. " + "Wait, the data has no B cells section. Let me check again. " * 6
+    out = sc.dedupe_answer(loop)
+    assert out.count("Let me check again") == 1 and out.endswith("was shortened.)")
+    assert sc.dedupe_answer("A is up. B is down.") == "A is up. B is down."
+
+
+def test_a_wrong_ranking_claim_is_labelled(env):
+    jid = fake_finished(env)
+    rd = sc.run_dir(sc.root() / jid)
+    (rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json").write_text(json.dumps({"tested": True, "cell_types": {
+        "Monocytes": {"n_significant": 1103, "n_up": 731, "n_down": 372}, "CD4+ T cells": {"n_significant": 274, "n_up": 247, "n_down": 27},
+        "mixed (CD4+ T cells)": {"n_significant": 22, "n_up": 21, "n_down": 1}}}))
+    ctx = sc.chat_context(jid, "Which cell types respond most?")
+    assert ctx["which_respond_most"].startswith("Ranked by number of significant genes (most first): 1. Monocytes: 1,103")
+    wrong = "CD4+ T cells respond most to interferon, with 274 significant genes, the highest number among all cell types."
+    llm = ScriptedLLM([{"answer": wrong}, {"answer": "Monocytes respond most (1,103 significant genes), then CD4+ T cells (274)."}])
+    t = sc.chat(jid, "Which cell types respond most to interferon?", llm=llm)["transcript"]
+    assert t[-1]["role"] == "guardrail" and "puts Monocytes first (1,103)" in t[-1]["text"] and "CD4+ T cells has 274" in t[-1]["text"]
+    t = sc.chat(jid, "and again?", llm=llm)["transcript"]
+    assert t[-1]["role"] == "assistant"                                               # right: no label
+    assert sc.ranking_problems("CD4+ T cells do not respond most.", list(json.loads(
+        (rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json").read_text())["cell_types"].items())) == []

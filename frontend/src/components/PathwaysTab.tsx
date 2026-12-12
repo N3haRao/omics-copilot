@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api, fileUrl, type Results } from "../api";
 import { Notice } from "./common";
 import { fmtNum, fmtP } from "../format";
+import { useSort } from "./SortTable";
+import { FigureCard, VizCard } from "./FigureCard";
 
 type Kind = "gsea" | "ora_up" | "ora_down";
 
@@ -14,6 +16,7 @@ export default function PathwaysTab({ jobId, r }: { jobId: string; r: Results })
   const [rows, setRows] = useState<Record<string, string>[]>([]);
   const [figure, setFigure] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pick, setPick] = useState("");
   const folder = en?.collections?.[collection]?.folder;
 
   useEffect(() => {
@@ -29,6 +32,8 @@ export default function PathwaysTab({ jobId, r }: { jobId: string; r: Results })
   }
   const cutoff = 0.05;
   const significant = rows.filter((x) => Number(x.padj) < cutoff);
+  const gseaSig = kind === "gsea" ? significant.map((x) => x.pathway) : [];
+  const chosen = gseaSig.includes(pick) ? pick : gseaSig[0] ?? "";
 
   return (
     <section className="card">
@@ -51,25 +56,44 @@ export default function PathwaysTab({ jobId, r }: { jobId: string; r: Results })
       </div>
       {error && <Notice kind="warning">No results for this choice (for example, too few significant genes).</Notice>}
       {figure && (
-        <figure className="figure" style={{ maxWidth: 760 }}>
-          <img src={fileUrl(jobId, figure)} alt="Pathway enrichment plot" />
-        </figure>
+        <FigureCard key={figure} f={{ key: figure, title: kind === "gsea" ? "GSEA: normalised enrichment scores" : "Over-representation",
+          png: fileUrl(jobId, figure), download: fileUrl(jobId, figure, true) }} />
       )}
-      {rows.length > 0 && (
+      {folder && significant.length > 0 && (
+        <div className="figure-cards" style={{ marginTop: 12 }}>
+          {kind === "gsea" && chosen && (
+            <VizCard name="gsea_running" url={`/api/runs/${jobId}/viz/gsea_running`} params={{ folder, pathway: chosen }}
+              title="GSEA running score"
+              controls={<select value={chosen} onChange={(e) => setPick(e.target.value)} aria-label="Pathway" style={{ maxWidth: 260 }}>
+                {gseaSig.map((x) => <option key={x} value={x}>{x.replace(/_/g, " ")}</option>)}</select>} />
+          )}
+          <VizCard name="pathway_genes" url={`/api/runs/${jobId}/viz/pathway_genes`} params={{ folder, kind }}
+            title="Pathways and their genes" caption="log2 fold change of the genes behind each significant pathway (the 15 strongest)." />
+        </div>
+      )}
+      {rows.length > 0 && <PathwayTable rows={rows} kind={kind} />}
+    </section>
+  );
+}
+
+type PathRow = Record<string, string>;
+function PathwayTable({ rows, kind }: { rows: PathRow[]; kind: string }) {
+  const t = useSort(rows, undefined, { key: "padj", dir: "asc" });
+  return (
         <div className="table-wrap" style={{ maxHeight: 520, marginTop: 12 }}>
           <table>
             <thead>
               <tr>
-                <th>Pathway</th>
-                {kind === "gsea" ? <th className="num">NES</th> : <th className="num">Genes in overlap</th>}
-                {kind !== "gsea" && <th className="num">Fold enrichment</th>}
-                <th className="num">Set size</th>
-                <th className="num">adj. p-value</th>
+                {t.th("pathway", "Pathway")}
+                {kind === "gsea" ? t.th("NES", "NES", { num: true }) : t.th("n_overlap", "Genes in overlap", { num: true })}
+                {kind !== "gsea" && t.th("fold_enrichment", "Fold enrichment", { num: true })}
+                {t.th("set_size", "Set size", { num: true })}
+                {t.th("padj", "adj. p-value", { num: true, firstDir: "asc" })}
                 <th>{kind === "gsea" ? "Leading-edge genes" : "Genes"}</th>
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, 100).map((x) => {
+              {t.sorted.slice(0, 100).map((x) => {
                 const genes = (kind === "gsea" ? x.leading_edge_genes : x.overlap_genes) ?? "";
                 return (
                   <tr key={x.pathway}>
@@ -87,7 +111,5 @@ export default function PathwaysTab({ jobId, r }: { jobId: string; r: Results })
             </tbody>
           </table>
         </div>
-      )}
-    </section>
   );
 }

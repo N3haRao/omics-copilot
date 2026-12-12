@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, type ScInputInfo, type ScJob, type ScMessage, type ScSample, type ScStatus } from "../api";
+import type { ChatModelId } from "../api";
+import { useCopilot, useOpenCopilot, type DockMessage } from "../components/Copilot";
 import { Badge, Notice } from "../components/common";
 import ServerPicker, { pickLabel } from "../components/ServerPicker";
 import { fmtTime } from "../format";
@@ -18,9 +20,6 @@ const SETTING_LABELS: Record<string, string> = {
   normalisation: "Normalisation",
 };
 
-const PLACEHOLDER = "Describe your experiment, for example:\n\"PBMCs from 4 donors, each before and after interferon-beta. " +
-  "I want to know which cell types respond and which genes change in each.\"";
-
 export default function SingleCell() {
   const navigate = useNavigate();
   const [status, setStatus] = useState<ScStatus | null>(null);
@@ -32,7 +31,6 @@ export default function SingleCell() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [messages, setMessages] = useState<(ScMessage & { notes?: string[] })[]>([]);
-  const [draft, setDraft] = useState("");
   const [groups, setGroups] = useState<Record<string, string>>({});
   const [donors, setDonors] = useState<Record<string, string>>({});
   const [ref, setRef] = useState("");
@@ -72,14 +70,13 @@ export default function SingleCell() {
     } catch (e) { setErr((e as Error).message); setBusy(null); }
   }
 
-  async function send() {
-    const text = draft.trim();
+  async function send(text: string, model?: ChatModelId) {
     if (!text || !samples.length || busy) return;
     const msgs: ScMessage[] = [...messages, { role: "user", text }];
-    setMessages(msgs); setDraft(""); setBusy("assist"); setErr(null);
+    setMessages(msgs); setBusy("assist"); setErr(null);
     try {
       const p = await api.sc.assist(samples, msgs.filter((m) => m.role !== "guardrail"),
-        { groups, donors, reference_level: ref, test_level: test, annotation_reference: annotation, settings });
+        { groups, donors, reference_level: ref, test_level: test, annotation_reference: annotation, settings }, model);
       setMessages([...msgs, { role: "assistant", text: p.reply, notes: p.notes, model: p.origin }]);
       if (Object.values(p.groups).some(Boolean)) setGroups(p.groups);
       setDonors(p.donors ?? {});
@@ -109,9 +106,22 @@ export default function SingleCell() {
     try { const j = await api.sc.start(spec()); navigate(`/sc/${j.id}`); } catch (e) { setErr((e as Error).message); setBusy(null); }
   }
 
-  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
-  }
+  // the setup assistant lives in the chat panel on the right, once there are samples to set up
+  useCopilot(samples.length ? {
+    key: "sc-setup", title: "Setup assistant: setting up your single-cell analysis",
+    examples: ["PBMCs from 4 donors, each before and after interferon-beta. Which cell types respond?",
+      "The samples ending in _ctrl are the controls; the donor is the first part of the name.",
+      "Mouse spleen, knockout vs wild type, one mouse per sample."],
+    messages: messages.map((m): DockMessage => m.role === "user" ? { role: "user", text: m.text } : {
+      role: m.role === "guardrail" ? "guardrail" : "assistant", text: m.text,
+      model: m.model === "rules" ? "built-in rules" : m.model,
+      extra: m.notes?.length ? <>{m.notes.map((n) => <p key={n} className="muted small" style={{ margin: "4px 0 0" }}>⚠ {n}</p>)}</> : undefined }),
+    busy: busy === "assist", busyText: "Setting up…",
+    send: (text, model) => { send(text, model); },
+    reset: () => setMessages([]),
+    footnote: "The assistant fills in groups, donors and the cell-type reference in step 3; you can change anything. It cannot leave samples out, choose methods or decide what the cells are.",
+  } : null);
+  const openChat = useOpenCopilot();
 
   const fillFrom = (col: string, target: "groups" | "donors") => {
     const m = Object.fromEntries(samples.map((s) => [s.sample, s.values?.[col] ?? ""]));
@@ -166,26 +176,14 @@ export default function SingleCell() {
 
       <section className="card start-chat">
         <h2>2. Describe your experiment</h2>
-        {messages.length > 0 && (
-          <div className="chat-log">
-            {messages.map((m, i) => m.role === "user"
-              ? <div key={i} className="msg user">{m.text}</div>
-              : <div key={i} className="msg assistant">
-                  <p style={{ margin: 0 }}>{m.text}</p>
-                  {m.notes?.map((n) => <p key={n} className="muted small" style={{ margin: "4px 0 0" }}>⚠ {n}</p>)}
-                  <p className="muted small" style={{ margin: "4px 0 0" }}>{m.model === "rules" ? "rules (no assistant)" : `setup assistant · ${m.model}`}</p>
-                </div>)}
-            {busy === "assist" && <div className="msg assistant muted"><span className="spinner" /> Setting up…</div>}
-          </div>
-        )}
-        <div className="chat-input">
-          <textarea rows={messages.length ? 2 : 4} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
-            placeholder={samples.length ? PLACEHOLDER : "Choose your data first: the assistant needs the sample names."}
-            disabled={!samples.length || busy !== null} aria-label="Describe your experiment" />
-          <button onClick={send} disabled={!draft.trim() || !samples.length || busy !== null}>Send</button>
-        </div>
-        <p className="muted small" style={{ marginBottom: 0 }}>The assistant fills in the groups, donors and cell-type reference below; you can
-          change anything before starting. It cannot leave samples out, choose methods or decide what the cells are.</p>
+        {samples.length ? (
+          <>
+            <p style={{ marginTop: 0 }}>Tell the <strong>setup assistant</strong> in the chat on the right about your experiment, in your own words.
+              It fills in the groups, donors and cell-type reference in step 3 for you to check.</p>
+            {messages.length === 0 && <button type="button" onClick={() => openChat("PBMCs from 4 donors, each before and after interferon-beta. Which cell types respond?")}>✦ Describe it in the chat</button>}
+            {messages.length > 0 && <p className="muted small" style={{ marginBottom: 0 }}>{messages.filter((m) => m.role === "user").length} message(s) in the chat so far. Ask it for changes there, or edit step 3 directly.</p>}
+          </>
+        ) : <p className="muted" style={{ margin: 0 }}>Choose your data first (step 1): the assistant needs the sample names.</p>}
       </section>
 
       {samples.length > 0 && (

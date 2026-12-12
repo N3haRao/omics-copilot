@@ -21,7 +21,8 @@ class OllamaClient:
         self.keep_alive = keep_alive
         self.name = f"ollama:{model}"
 
-    def chat_json(self, system: str, user: str, schema: dict) -> dict:
+    def chat_json(self, system: str, user: str, schema: dict, max_tokens: int | None = None) -> dict:
+        """max_tokens caps the answer (Ollama num_predict): a model that starts repeating itself stops there."""
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -29,7 +30,7 @@ class OllamaClient:
             "stream": False,
             "think": False,          # Qwen3: answer directly, no hidden reasoning tokens
             "keep_alive": self.keep_alive,
-            "options": {"temperature": 0, "seed": 42, "num_ctx": self.num_ctx},
+            "options": {"temperature": 0, "seed": 42, "num_ctx": self.num_ctx, **({"num_predict": max_tokens} if max_tokens else {})},
         }
         try:
             r = httpx.post(f"{self.url}/api/chat", json=body, timeout=self.timeout)
@@ -45,6 +46,8 @@ class OllamaClient:
         try:
             out = json.loads(content)
         except json.JSONDecodeError as e:
+            if max_tokens and r.json().get("done_reason") == "length":
+                raise LLMError("The model's answer was too long and was cut off.") from e
             raise LLMError(f"The model did not return valid JSON: {content[:200]!r}") from e
         if not isinstance(out, dict):
             raise LLMError("The model did not return a JSON object.")

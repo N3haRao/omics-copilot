@@ -9,7 +9,7 @@ class NoLLM:
 
     name = "none"
 
-    def chat_json(self, system: str, user: str, schema: dict) -> dict:
+    def chat_json(self, system: str, user: str, schema: dict, max_tokens: int | None = None) -> dict:
         raise LLMUnavailable("No language model is configured (EXECUTOR_LLM=none).")
 
     def status(self) -> dict:

@@ -1,15 +1,17 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { api, scFileUrl, type Figure, type ScDeRow, type ScMessage, type ScOverview } from "../api";
+import { api, scFileUrl, type DePoints, type Figure, type ScMessage, type ScOverview, type UmapPoints } from "../api";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
+import { UmapPlot, useGeneLabels, Volcano } from "../components/InteractivePlots";
+import { FigureCards, GeneInput, VizCard } from "../components/FigureCard";
+import { useCopilot, type DockMessage } from "../components/Copilot";
+import { useSort } from "../components/SortTable";
 import { fmtTime } from "../format";
 
 // One single-cell analysis: progress while it runs, then the results (overview, cell types, composition, differential
 // expression per cell type, QC, methods and files) and a chat about them.
 
-type Tab = "overview" | "types" | "composition" | "de" | "qc" | "files" | "chat";
+type Tab = "overview" | "types" | "composition" | "de" | "qc" | "files";
 const RUNNING = new Set(["queued", "running"]);
 const STEP_LABELS: Record<string, string> = {
   SC01_validate_scrna: "Check the inputs", SC02_cell_qc: "Cell quality control", SC03_doublets: "Doublets",
@@ -64,6 +66,7 @@ export default function ScRun() {
       <p className="muted small">{ov.samples.length} samples · started {fmtTime(ov.created)}{ov.finished ? ` · finished ${fmtTime(ov.finished)}` : ""}
         {" "}· cell types: {refs[String(ov.config.annotation_reference)] ?? String(ov.config.annotation_reference)}{(ov.config.covariates as string[] | undefined)?.length ? " · paired by donor" : ""}</p>
 
+      <ScCopilot ov={ov} done={done} />
       {!done && <Progress ov={ov} onCancel={async () => setOv({ ...ov, ...(await api.sc.cancel(jobId)) })} />}
 
       {done && (
@@ -77,14 +80,13 @@ export default function ScRun() {
           </div>
           <Tabs<Tab> active={tab} onChange={setTab} tabs={[
             { id: "overview", label: "Overview" }, { id: "types", label: "Cell types" }, { id: "composition", label: "Composition" },
-            { id: "de", label: "Genes per cell type" }, { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }, { id: "chat", label: "Ask about the results" }]} />
+            { id: "de", label: "Genes per cell type" }, { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }]} />
           {tab === "overview" && <Overview ov={ov} />}
           {tab === "types" && <CellTypes ov={ov} />}
           {tab === "composition" && <Composition ov={ov} />}
           {tab === "de" && <De ov={ov} />}
           {tab === "qc" && <Quality ov={ov} />}
           {tab === "files" && <Files ov={ov} />}
-          {tab === "chat" && <Chat jobId={jobId} />}
         </>
       )}
     </>
@@ -112,20 +114,15 @@ function Progress({ ov, onCancel }: { ov: ScOverview; onCancel: () => void }) {
 }
 
 function FigureGrid({ jobId, figures }: { jobId: string; figures: Figure[] }) {
-  const [zoom, setZoom] = useState<string | null>(null);
-  if (!figures.length) return null;
-  return (
-    <>
-      <div className="figures wide">
-        {figures.map((f) => (
-          <figure className="figure" key={f.path}>
-            <img src={scFileUrl(jobId, f.path)} alt={f.title} loading="lazy" onClick={() => setZoom(f.path)} />
-            <figcaption><strong>{f.title}</strong>{f.caption} <a href={scFileUrl(jobId, f.path, true)}>Download</a></figcaption>
-          </figure>))}
-      </div>
-      {zoom && <div className="lightbox" onClick={() => setZoom(null)} role="dialog" aria-label="Enlarged figure"><img src={scFileUrl(jobId, zoom)} alt="" /></div>}
-    </>
-  );
+  return <FigureCards items={figures.map((f) => ({ key: f.path, title: f.title, caption: f.caption,
+    png: scFileUrl(jobId, f.path), download: scFileUrl(jobId, f.path, true) }))} />;
+}
+
+const isUmap = (f: Figure) => /\/umap_[a-z_]+\.png$/.test(f.path);
+function UmapPngLinks({ ov }: { ov: ScOverview }) {
+  const u = (ov.figures ?? []).filter(isUmap);
+  if (!u.length) return null;
+  return <p className="muted small">The code bank's UMAP figures (PNG): {u.map((f, i) => <span key={f.path}>{i > 0 && " · "}<a href={scFileUrl(ov.id, f.path, true)}>{f.title}</a></span>)}</p>;
 }
 
 const figs = (ov: ScOverview, ...paths: string[]) => (ov.figures ?? []).filter((f) => paths.some((p) => f.path.startsWith(p)));
@@ -141,13 +138,52 @@ function Overview({ ov }: { ov: ScOverview }) {
             <ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul></details>
         )}
       </section>
-      <FigureGrid jobId={ov.id} figures={figs(ov, "SC07_cell_types/umap", "SC05_clusters/umap_condition", "SC09_pseudobulk_de/de_genes")} />
+      <InteractiveUmap jobId={ov.id} ov={ov} />
+      <GeneExplorer ov={ov} />
+      <FigureGrid jobId={ov.id} figures={figs(ov, "SC09_pseudobulk_de/de_genes", "SC08_composition")} />
     </>
+  );
+}
+
+// Pick a gene: where it is expressed on the UMAP, and how much in each cell type and group
+function GeneExplorer({ ov }: { ov: ScOverview }) {
+  const cts = ov.pseudobulk?.cell_types ?? {};
+  const top = Object.entries(cts).sort((a, b) => b[1].n_significant - a[1].n_significant)[0];
+  const first = top ? asList(top[1].top_up)[0] ?? "" : "";
+  const [gene, setGene] = useState("");
+  const g = gene || first;
+  const base = `/api/sc/jobs/${ov.id}/viz`;
+  return (
+    <section className="card">
+      <div className="row"><h2 style={{ margin: 0 }}>Gene explorer</h2><span className="spacer" />
+        <GeneInput value={g} onChange={setGene} placeholder="Gene, e.g. ISG15" /></div>
+      <p className="muted small" style={{ margin: "6px 0 0" }}>Type any gene to see which cells express it, and how much in each cell type and group.</p>
+      <div className="figure-cards">
+        <VizCard name="gene_umap" url={`${base}/gene_umap`} params={{ gene: g }} wait={g ? undefined : "Type a gene."} title={`${g || "Gene"} on the UMAP`} />
+        <VizCard name="gene_violin" url={`${base}/gene_violin`} params={{ gene: g }} wait={g ? undefined : "Type a gene."} title={`${g || "Gene"} per cell type and group`} />
+      </div>
+    </section>
+  );
+}
+
+function InteractiveUmap({ jobId, ov, initial }: { jobId: string; ov: ScOverview; initial?: string }) {
+  const [data, setData] = useState<UmapPoints | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { api.sc.plotUmap(jobId).then(setData).catch((e) => setErr((e as Error).message)); }, [jobId]);
+  return (
+    <section className="card">
+      <h2>UMAP</h2>
+      {err && <Notice kind="warning">The interactive UMAP could not be loaded ({err}); the code bank's figures are under Cell types.</Notice>}
+      {!data && !err && <p className="muted"><span className="spinner" /> Loading the cells…</p>}
+      {data && <UmapPlot data={data} initial={initial} />}
+      <UmapPngLinks ov={ov} />
+    </section>
   );
 }
 
 function CellTypes({ ov }: { ov: ScOverview }) {
   const top = ov.markers?.top_markers ?? {};
+  const t = useSort(ov.cell_types_per_cluster ?? []);
   return (
     <>
       <section className="card">
@@ -156,8 +192,9 @@ function CellTypes({ ov }: { ov: ScOverview }) {
           let you check a label; if one looks wrong, rerun with another reference rather than relabelling by hand.</p>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Cluster</th><th>Cell type</th><th className="num">Cells</th><th className="num">Cells with this label</th><th>Next label</th><th>Top markers</th></tr></thead>
-            <tbody>{(ov.cell_types_per_cluster ?? []).map((r) => (
+            <thead><tr>{t.th("cluster", "Cluster", { firstDir: "asc" })}{t.th("cell_type", "Cell type")}{t.th("n_cells", "Cells", { num: true })}
+              {t.th("fraction", "Cells with this label", { num: true })}{t.th("second", "Next label")}<th>Top markers</th></tr></thead>
+            <tbody>{t.sorted.map((r) => (
               <tr key={r.cluster}><td>{r.cluster}</td><td><strong>{r.cell_type}</strong></td><td className="num">{fmt(r.n_cells, 0)}</td>
                 <td className="num">{r.fraction ? `${Math.round(100 * Number(r.fraction))}%` : "–"}</td><td className="muted">{r.second || ""}</td>
                 <td className="small">{asList(top[r.cluster]).join(", ")}</td></tr>))}
@@ -165,7 +202,8 @@ function CellTypes({ ov }: { ov: ScOverview }) {
           </table>
         </div>
       </section>
-      <FigureGrid jobId={ov.id} figures={figs(ov, "SC07", "SC05", "SC06")} />
+      <InteractiveUmap jobId={ov.id} ov={ov} initial="cluster" />
+      <FigureGrid jobId={ov.id} figures={figs(ov, "SC07", "SC05", "SC06").filter((f) => !isUmap(f))} />
     </>
   );
 }
@@ -174,6 +212,7 @@ function Composition({ ov }: { ov: ScOverview }) {
   const c = ov.composition;
   const rows = ov.composition_test ?? [];
   const cols = rows.length ? Object.keys(rows[0]).filter((k) => k.startsWith("mean_proportion_")) : [];
+  const t = useSort(rows);
   return (
     <>
       <section className="card">
@@ -181,8 +220,9 @@ function Composition({ ov }: { ov: ScOverview }) {
         {rows.length > 0 && (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Cell type</th>{cols.map((k) => <th key={k} className="num">{k.replace("mean_proportion_", "")}</th>)}<th className="num">Ratio</th><th className="num">FDR</th><th>Change</th></tr></thead>
-              <tbody>{rows.map((r) => (
+              <thead><tr>{t.th("cell_type", "Cell type")}{cols.map((k) => t.th(k, k.replace("mean_proportion_", ""), { num: true }))}
+                {t.th("ratio_test_vs_reference", "Ratio", { num: true })}{t.th("fdr", "FDR", { num: true, firstDir: "asc" })}{t.th("direction", "Change")}</tr></thead>
+              <tbody>{t.sorted.map((r) => (
                 <tr key={r.cell_type}><td>{r.cell_type}</td>{cols.map((k) => <td key={k} className="num">{(100 * Number(r[k])).toFixed(1)}%</td>)}
                   <td className="num">{fmt(r.ratio_test_vs_reference)}</td><td className="num">{fmt(r.fdr, 3)}</td>
                   <td className={r.direction === "more in test" ? "up" : r.direction === "less in test" ? "down" : "muted"}>{r.direction}</td></tr>))}
@@ -192,10 +232,16 @@ function Composition({ ov }: { ov: ScOverview }) {
         )}
         <p className="muted small">Proportions add up to 100%: when one cell type expands, the others' shares fall even if their numbers do not.</p>
       </section>
+      <div className="figure-cards">
+        <VizCard name="proportions_box" url={`/api/sc/jobs/${ov.id}/viz/proportions_box`} title="Cell-type shares per sample, by group" />
+      </div>
       <FigureGrid jobId={ov.id} figures={figs(ov, "SC08")} />
     </>
   );
 }
+
+type DeRow = { i: number; gene: string; log2fc: number; padj: number | null; base_mean: number | null; direction: string };
+const PAGE = 100;
 
 function De({ ov }: { ov: ScOverview }) {
   const pb = ov.pseudobulk;
@@ -203,14 +249,33 @@ function De({ ov }: { ov: ScOverview }) {
   const [ct, setCt] = useState(types[0] ?? "");
   const [q, setQ] = useState("");
   const [sig, setSig] = useState(true);
-  const [data, setData] = useState<{ total: number; rows: ScDeRow[] } | null>(null);
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<DePoints | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const labels = useGeneLabels(data);
   useEffect(() => {
-    if (!ct) return;
-    const t = window.setTimeout(() => api.sc.de(ov.id, ct, q, sig).then(setData).catch(() => setData(null)), q ? 300 : 0);
-    return () => window.clearTimeout(t);
-  }, [ov.id, ct, q, sig]);
+    if (!ct || !pb?.tested) return;
+    setData(null); setErr(null);
+    api.sc.plotDe(ov.id, ct).then(setData).catch((e) => setErr((e as Error).message));
+  }, [ov.id, ct, pb?.tested]);
+  const rows = useMemo<DeRow[]>(() => {
+    if (!data) return [];
+    const terms = q.toLowerCase().split(/[\s,;]+/).filter(Boolean);
+    const out: DeRow[] = [];
+    for (let i = 0; i < data.n; i++) {
+      if (sig && !terms.length && !data.direction[i]) continue;
+      if (terms.length && !terms.some((t) => data.label[i].toLowerCase().includes(t))) continue;
+      out.push({ i, gene: data.label[i], log2fc: data.log2fc[i], padj: data.padj[i], base_mean: data.base_mean[i], direction: data.direction[i] || "not significant" });
+    }
+    return out;
+  }, [data, q, sig]);
+  const t = useSort(rows, undefined, { key: "padj", dir: "asc" });
+  useEffect(() => setPage(1), [ct, q, sig, t.sort]);
   if (!pb?.tested) return <Notice kind="info">{pb?.reason ?? "Differential expression was not run."}</Notice>;
   const info = pb.cell_types?.[ct];
+  const cfg = ov.config as Record<string, unknown>;
+  const pages = Math.max(1, Math.ceil(t.sorted.length / PAGE));
+  const shown = t.sorted.slice((page - 1) * PAGE, page * PAGE);
   return (
     <>
       <section className="card">
@@ -219,27 +284,51 @@ function De({ ov }: { ov: ScOverview }) {
         <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
           <label className="field"><span>Cell type</span>
             <select value={ct} onChange={(e) => setCt(e.target.value)}>{types.map((t) => <option key={t} value={t}>{t} ({pb.cell_types![t].n_up}↑ {pb.cell_types![t].n_down}↓)</option>)}</select></label>
-          <label className="field"><span>Gene</span><input type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder="search" /></label>
-          <label className="small" style={{ alignSelf: "flex-end" }}><input type="checkbox" checked={sig} onChange={(e) => setSig(e.target.checked)} /> significant only</label>
         </div>
         {info && <p className="small muted">{fmt(info.n_cells, 0)} cells; samples: {Object.entries(info.samples).map(([g, n]) => `${g} ${n}`).join(", ")};
           {" "}{fmt(info.n_genes_tested, 0)} genes tested{asList(info.covariates_used).length ? `; design with ${asList(info.covariates_used).join(", ")}` : ""}.</p>}
-        {data && (
-          <div className="table-wrap" style={{ maxHeight: 480 }}>
+        {err && <Notice kind="fail">{err}</Notice>}
+        {!data && !err && <p className="muted"><span className="spinner" /> Loading {ct}…</p>}
+        {data && <Volcano data={data} labels={labels} testLevel={String(cfg.test_level ?? "test")} refLevel={String(cfg.reference_level ?? "reference")}
+          fileName={`volcano_${ct.replace(/[^A-Za-z0-9]+/g, "_")}`} />}
+      </section>
+      {data && (
+        <section className="card">
+          <h2>Gene table: {ct}</h2>
+          <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find genes, e.g. ISG15 IFIT1" aria-label="Find genes" style={{ maxWidth: 280 }} />
+            <label className="small"><input type="checkbox" checked={sig} disabled={!!q.trim()} onChange={(e) => setSig(e.target.checked)} /> significant only</label>
+            <span className="muted small">{t.sorted.length.toLocaleString()} genes · click a column to sort, a row to label the gene on the plot</span>
+          </div>
+          <div className="table-wrap" style={{ maxHeight: 520 }}>
             <table>
-              <thead><tr><th>Gene</th><th className="num">log2 FC</th><th className="num">padj</th><th className="num">Mean count</th><th>Direction</th></tr></thead>
-              <tbody>{data.rows.map((r) => (
-                <tr key={r.gene}><td>{r.gene}</td><td className={`num ${Number(r.log2FoldChange) > 0 ? "up" : "down"}`}>{fmt(r.log2FoldChange)}</td>
-                  <td className="num">{fmt(r.padj, 3)}</td><td className="num">{fmt(r.baseMean, 0)}</td><td className="muted">{r.direction}</td></tr>))}
+              <thead><tr>{t.th("gene", "Gene")}{t.th("log2fc", "log2 FC", { num: true })}{t.th("padj", "padj", { num: true, firstDir: "asc" })}
+                {t.th("base_mean", "Mean count", { num: true })}{t.th("direction", "Direction")}</tr></thead>
+              <tbody>{shown.map((r) => (
+                <tr key={r.i} className={`clickable${labels.labelled.has(r.i) ? " picked" : ""}`} onClick={() => labels.toggle(r.i)}>
+                  <td>{r.gene}</td><td className={`num ${r.log2fc > 0 ? "up" : "down"}`}>{fmt(r.log2fc)}</td>
+                  <td className="num">{r.padj === 0 ? "< 1e-300" : fmt(r.padj, 3)}</td><td className="num">{fmt(r.base_mean, 0)}</td>
+                  <td className={r.direction === "up" ? "up" : r.direction === "down" ? "down" : "muted"}>{r.direction}</td></tr>))}
               </tbody>
             </table>
-            {data.total > data.rows.length && <p className="muted small">Showing {data.rows.length} of {data.total.toLocaleString()}; download the full table under Methods &amp; files.</p>}
-            {data.total === 0 && <p className="muted small">No genes{sig ? " significant" : ""}{q ? ` matching "${q}"` : ""}.</p>}
+            {t.sorted.length === 0 && <p className="muted small">No genes{sig && !q ? " significant" : ""}{q ? ` matching "${q}"` : ""}.</p>}
           </div>
-        )}
-        {pb.not_tested && Object.keys(pb.not_tested).length > 0 && (
-          <p className="muted small">Not tested: {Object.entries(pb.not_tested).map(([k, v]) => `${k} (${v})`).join("; ")}.</p>)}
-      </section>
+          {pages > 1 && (
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="secondary small-btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+              <span className="muted small">Page {page} of {pages}</span>
+              <button className="secondary small-btn" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
+            </div>)}
+          {pb.not_tested && Object.keys(pb.not_tested).length > 0 && (
+            <p className="muted small">Not tested: {Object.entries(pb.not_tested).map(([k, v]) => `${k} (${v})`).join("; ")}.</p>)}
+        </section>
+      )}
+      <div className="figure-cards one">
+        <VizCard name="volcano_grid" url={`/api/sc/jobs/${ov.id}/viz/volcano_grid`} title="Volcano plots of every cell type" />
+      </div>
+      <div className="figure-cards">
+        <VizCard name="pseudobulk_pca" url={`/api/sc/jobs/${ov.id}/viz/pseudobulk_pca`} title="Samples per cell type (pseudobulk PCA)" />
+      </div>
       <FigureGrid jobId={ov.id} figures={figs(ov, "SC09")} />
     </>
   );
@@ -247,6 +336,7 @@ function De({ ov }: { ov: ScOverview }) {
 
 function Quality({ ov }: { ov: ScOverview }) {
   const rows = ov.qc_per_sample ?? [];
+  const t = useSort(rows);
   return (
     <>
       <section className="card">
@@ -254,9 +344,10 @@ function Quality({ ov }: { ov: ScOverview }) {
         {(Array.isArray(ov.qc?.flags) ? ov.qc!.flags : []).map((f) => <Notice key={f.sample_id + f.flag} kind="warning">{f.message}</Notice>)}
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Sample</th><th className="num">Cells before</th><th className="num">After QC</th><th className="num">Removed</th>
-              <th className="num">Median UMIs</th><th className="num">Median genes</th><th className="num">Median % mito</th></tr></thead>
-            <tbody>{rows.map((r) => (
+            <thead><tr>{t.th("sample_id", "Sample")}{t.th("cells_before", "Cells before", { num: true })}{t.th("cells_after", "After QC", { num: true })}
+              {t.th("removed_fraction", "Removed", { num: true })}{t.th("median_counts", "Median UMIs", { num: true })}
+              {t.th("median_genes", "Median genes", { num: true })}{t.th("median_mito_pct", "Median % mito", { num: true })}</tr></thead>
+            <tbody>{t.sorted.map((r) => (
               <tr key={r.sample_id}><td>{r.sample_id}</td><td className="num">{fmt(r.cells_before, 0)}</td><td className="num">{fmt(r.cells_after, 0)}</td>
                 <td className="num">{(100 * Number(r.removed_fraction)).toFixed(1)}%</td><td className="num">{fmt(r.median_counts, 0)}</td>
                 <td className="num">{fmt(r.median_genes, 0)}</td><td className="num">{fmt(r.median_mito_pct, 1)}</td></tr>))}
@@ -290,35 +381,28 @@ function Files({ ov }: { ov: ScOverview }) {
   );
 }
 
-function Chat({ jobId }: { jobId: string }) {
+// The chat about these results lives in the panel on the right (either model)
+function ScCopilot({ ov, done }: { ov: ScOverview; done: boolean }) {
   const [t, setT] = useState<ScMessage[]>([]);
-  const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { api.sc.chat(jobId).then((r) => setT(r.transcript)).catch(() => undefined); }, [jobId]);
-  async function ask() {
-    const text = q.trim();
-    if (!text || busy) return;
-    setBusy(true); setErr(null); setT([...t, { role: "user", text }]); setQ("");
-    try { setT((await api.sc.ask(jobId, text)).transcript); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
-  }
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } };
-  return (
-    <section className="card">
-      <p className="muted small" style={{ marginTop: 0 }}>Ask about these results, for example "which cell types respond most?" or "is ISG15 up in monocytes?".
-        The assistant answers from this analysis's result files. It explains the code bank's cell types and QC flags; it does not assign its own.</p>
-      {err && <Notice kind="fail">{err}</Notice>}
-      <div className="chat-log">
-        {t.map((m, i) => m.role === "user" ? <div key={i} className="msg user">{m.text}</div>
-          : m.role === "guardrail" ? <Notice key={i} kind="warning">{m.text}</Notice>
-          : <div key={i} className="msg assistant md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown>
-              {(m.files?.length ?? 0) > 0 && <p className="muted small">From: {m.files!.join(", ")}</p>}</div>)}
-        {busy && <div className="msg assistant muted"><span className="spinner" /> Reading the results…</div>}
-      </div>
-      <div className="chat-input">
-        <textarea rows={2} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Ask a question" aria-label="Question" />
-        <button onClick={ask} disabled={!q.trim() || busy}>Send</button>
-      </div>
-    </section>
-  );
+  useEffect(() => { if (done) api.sc.chat(ov.id).then((r) => setT(r.transcript)).catch(() => undefined); }, [ov.id, done]);
+  const cfg = ov.config as Record<string, unknown>;
+  const test = String(cfg.test_level ?? "the test group");
+  const types = Object.keys(ov.pseudobulk?.cell_types ?? {});
+  useCopilot({
+    key: `sc:${ov.id}`, title: `About this analysis: ${ov.title}`,
+    examples: [`Which cell types respond most in ${test}?`, `Is ISG15 up in ${types[1] ?? types[0] ?? "B cells"}?`,
+      "How many cells passed quality control in each sample?"],
+    messages: t.map((m): DockMessage => ({ role: m.role, text: m.text, files: m.files, model: m.model })),
+    busy, busyText: "Reading the results…",
+    disabled: done ? undefined : "The chat opens when the analysis has finished.",
+    send: async (text, model) => {
+      setT((cur) => [...cur, { role: "user", text }]); setBusy(true);
+      try { setT((await api.sc.ask(ov.id, text, model)).transcript); }
+      catch (e) { setT((cur) => [...cur, { role: "guardrail", text: (e as Error).message }]); }
+      finally { setBusy(false); }
+    },
+    reset: async () => setT((await api.sc.resetChat(ov.id)).transcript),
+  });
+  return null;
 }

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, type Job, type ScJob } from "../api";
 import { Badge, Notice } from "../components/common";
 import { fmtTime } from "../format";
+import { useSort } from "../components/SortTable";
 
 export default function Runs() {
   const [runs, setRuns] = useState<Job[] | null>(null);
@@ -13,6 +14,10 @@ export default function Runs() {
     api.sc.jobs().then(setSc).catch(() => undefined);
   }, []);
 
+  const b = useSort(runs ?? [], (j, k) => k === "comparison" ? `${j.settings.test_level} vs ${j.settings.reference_level}`
+    : k === "covariates" ? j.settings.covariates.join(", ") : (j as unknown as Record<string, unknown>)[k], { key: "created", dir: "desc" });
+  const s = useSort(sc, (j, k) => k === "n" ? j.samples?.length : k === "ref" ? String(j.config?.annotation_reference ?? "auto")
+    : (j as unknown as Record<string, unknown>)[k], { key: "created", dir: "desc" });
   if (error) return <Notice kind="fail">{error}</Notice>;
   if (!runs) return <p><span className="spinner" /> Loading…</p>;
   return (
@@ -24,9 +29,9 @@ export default function Runs() {
           <h2>Bulk RNA-seq</h2>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Comparison</th><th>Dataset</th><th>Accounting for</th><th>Started</th><th>Status</th></tr></thead>
+              <thead><tr>{b.th("comparison", "Comparison")}{b.th("dataset", "Dataset")}{b.th("covariates", "Accounting for")}{b.th("created", "Started", { firstDir: "desc" })}{b.th("status", "Status")}</tr></thead>
               <tbody>
-                {runs.map((j) => (
+                {b.sorted.map((j) => (
                   <tr key={j.id}>
                     <td><Link to={`/runs/${j.id}`}>{j.settings.test_level} vs {j.settings.reference_level}</Link></td>
                     <td>{j.dataset}</td>
@@ -45,9 +50,9 @@ export default function Runs() {
           <h2>Single-cell RNA-seq</h2>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Analysis</th><th>Samples</th><th>Cell types from</th><th>Started</th><th>Status</th></tr></thead>
+              <thead><tr>{s.th("title", "Analysis")}{s.th("n", "Samples", { num: true })}{s.th("ref", "Cell types from")}{s.th("created", "Started", { firstDir: "desc" })}{s.th("status", "Status")}</tr></thead>
               <tbody>
-                {sc.map((j) => (
+                {s.sorted.map((j) => (
                   <tr key={j.id}>
                     <td><Link to={`/sc/${j.id}`}>{j.title}</Link></td>
                     <td>{j.samples?.length ?? "–"}{(j.config?.covariates as string[] | undefined)?.length ? " (paired)" : ""}</td>

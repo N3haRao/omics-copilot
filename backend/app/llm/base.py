@@ -12,8 +12,9 @@ class LLMUnavailable(RuntimeError):
 class LLMClient(Protocol):
     name: str  # shown to the user and recorded with every answer, e.g. "ollama:qwen3:8b"
 
-    def chat_json(self, system: str, user: str, schema: dict) -> dict:
-        """Return one JSON object that follows `schema`. Raises LLMError or LLMUnavailable."""
+    def chat_json(self, system: str, user: str, schema: dict, max_tokens: int | None = None) -> dict:
+        """Return one JSON object that follows `schema`. Raises LLMError or LLMUnavailable.
+        max_tokens, when given, caps the length of the answer."""
         ...
 
     def status(self) -> dict:

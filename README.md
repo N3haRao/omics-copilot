@@ -1,10 +1,42 @@
 # Omics Copilot
 
-A no-code website where a wet-lab biologist uploads a raw counts table and a sample table and gets a standard bulk RNA-seq analysis: input checks, QC, PCA, DESeq2 differential expression, volcano/MA plots, heatmap, pathway enrichment and a report with a methods paragraph.
+**No-code multi-omics analysis for wet-lab biologists.** Choose the kind of data you have, describe your experiment in
+plain words, and AI assistants set up, run and explain a standard analysis using a library of tested code (a
+*code bank*), with a chat for questions, interactive figures, reports and slides. Every result traces back to the exact
+code, version and settings that produced it.
 
-All analysis is done by the tested R scripts in the [rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank), included here as the `codebank/` git submodule. The website never writes analysis code; it fills in the code bank's documented parameters and runs it. See [PLAN.md](PLAN.md) for the full plan (agents come in Phases 2-4).
+| Kind of data | Status | What you get |
+|---|---|---|
+| **Bulk RNA-seq** | Available | Counts or FASTQ → QC, PCA, DESeq2, pathways, report; splicing (rMATS, SUPPA2, MAJIQ) and isoforms (DEI/DUI) with IGV and sashimi plots; GEO import; cross-study comparison |
+| **Single-cell RNA-seq** | Available | 10x / Seurat / SCE → QC, doublets, Harmony integration, clusters, SingleR cell types, composition, pseudobulk DESeq2 per cell type |
+| **CUT&RUN / CUT&Tag** | Planned | Peaks, differential binding, annotation (its own code bank) |
+| **ATAC-seq** | Planned | Accessibility peaks, differential accessibility, motifs (its own code bank) |
+| More (ChIP-seq, methylation, proteomics, ...) | Ideas | Added the same way: a code bank plus a workspace on the site |
 
-**Status: Phase 5** (feedback from the demo with Dr. Hari): the opening page is now a chat with the open-weight setup assistant, both assistants are held to the code bank's methods by code, every run has a code .zip for papers, and the report can be downloaded as PowerPoint. See "Phase 5" below. Earlier: Phase 4 (chat assistant). Phase 4 adds the **Ask (chat)** tab: Claude, through the Anthropic API, answers questions about a run, writes and runs its own Python or R code for custom plots, tables, statistics and slides, and proposes reruns of the tested pipeline. Phase 3 added a downloadable report (HTML and PDF) whose narrative is written by the same local model and checked sentence by sentence against the results. Before that, Phase 2 added the executor agent. Phase 1 gave the website: upload or example, automatic file check, guided setup, background runs with live progress, results tabs and downloads. Phase 2 adds an open-weight assistant (Qwen3-8B through Ollama, on the same laptop) that reads the sample table and proposes the setup, explains file problems with how to fix them, and explains run warnings. Without the assistant everything still works with built-in rules. Trial use with public data only.
+The start page asks what kind of data you have and opens that data type's workspace, with its own setup chat.
+Trial use with public data only.
+
+## How it works
+
+- **Code banks do the analysis.** Each family of data has a versioned library of tested R scripts with a manifest that
+  describes every step, parameter, output, allowed method and figure. RNA-seq (bulk and single-cell) uses
+  [rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank), included here as the `codebank/` git submodule; new
+  data types get their own code bank (for example a CUT&RUN code bank), so each can be tested and released on its own.
+- **The site never writes analysis code.** It fills in the code bank's documented parameters, checks them against the
+  manifest, runs the code bank, and reads its result files. New modules, settings, figures and tables in a code bank
+  appear on the site without site code (see "Splicing and isoform analyses").
+- **Assistants help, code decides.** An open-weight model (Qwen3 through Ollama, on the same computer) proposes the
+  setup from your description and explains checks and warnings; Claude answers questions about results, makes custom
+  plots and slides, and proposes reruns. Their answers are constrained to the data and the code bank's parameters and
+  methods, and findings such as outliers or cell types are the code bank's, not the model's (see "Guardrails").
+- **Traceable.** Every run keeps the code bank's run folder (inputs, parameters, logs, provenance), and downloads a
+  code .zip with the code bank at the exact commit, every setting and a script that reruns it, ready for a paper's
+  supplementary material.
+- **Interactive results.** Figures are drawn in the browser from the code bank's own tables (hover, zoom, labels,
+  sortable tables), with the code bank's publication PNGs one click away.
+
+See [PLAN.md](PLAN.md) for the plan and history (Phases 1-5: website, setup assistant, report, chat, chat-first setup
+with guardrails; then single-cell RNA-seq and the multi-omics start page).
 
 ## Setting up on a laptop (macOS or Linux)
 
@@ -25,6 +57,8 @@ cd ..
 ```
 
 Then open <http://localhost:8000>. Step-by-step Mac commands with troubleshooting: [docs/mac_setup_commands.sh](docs/mac_setup_commands.sh).
+
+If `Rscript` is not on your PATH (e.g. R installed from the CRAN .pkg on macOS is usually fine, but a custom install may not be), start with `RSCRIPT=/path/to/Rscript ./start.sh`.
 
 ### The assistant (optional, recommended)
 
@@ -49,7 +83,26 @@ Settings: `EXECUTOR_LLM` (`ollama` or `none`), `OLLAMA_MODEL` (default `qwen3:8b
 - Every assistant call (prompt, answer, checks, outcome) is saved under `data/uploads/<id>/agent/log/` or `data/jobs/<id>/agent/log/`.
 - The prompts are plain text in `backend/app/agents/prompts/` and can be edited without changing code.
 
-### The report (Phase 3)
+## Kinds of data on the site
+
+The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses.
+
+## Bulk RNA-seq (`/bulk`)
+
+A wet-lab biologist uploads a raw counts table and a sample table (or imports a GEO series, or starts from FASTQ files
+on the server) and gets a standard analysis: input checks, QC, PCA, DESeq2 differential expression, volcano/MA plots,
+heatmap, pathway enrichment, and a report with a methods paragraph.
+
+### Using it
+
+1. **Upload** a counts table and a sample table, or pick an example dataset. Templates are linked on the start page.
+2. **Check & set up.** The files are checked straight away and problems are explained in plain language (sample names that do not match, TPM instead of raw counts, ...). The comparison is pre-filled with a suggestion (which column holds the groups, which group is the control, what to account for), with the reasons shown. Change anything with the dropdowns.
+3. **Run.** The analysis runs in the background with per-step progress. It takes about a minute for a typical dataset.
+4. **Results.** Tabs for the summary and warnings, quality control, sample PCA and clustering, the searchable gene table with volcano and MA plots, the heatmap, pathways, and methods with every setting and software version. Download the HTML report (print to PDF from the browser), the gene tables, the methods text, or everything as a zip.
+
+Each analysis is kept under `data/jobs/` with the code bank's complete run folder (inputs, parameters, logs, provenance). Uploads are under `data/uploads/`. Both are ignored by git.
+
+### The report
 
 When a run finishes, the site writes a report automatically: open it, or download it as PDF or HTML from the run page. It contains a plain-language summary, key findings, things to check, sample structure and QC, differential expression (volcano, MA, heatmap, top-20 tables), pathways, suggested next steps, methods, settings and software versions.
 
@@ -58,7 +111,7 @@ When a run finishes, the site writes a report automatically: open it, or downloa
 - Style examples are in `backend/app/agents/report_examples/` (two illustrative examples). Add your lab's own examples there: same keys, one JSON file each.
 - PDF export uses headless Chromium (installed by `start.sh` on first start). Without it, open the HTML report and use Print → Save as PDF.
 
-### The chat (Phase 4)
+### The chat
 
 On a run's page, open **Ask (chat)**. Examples: "Is Krt5 lower in luminal cells?", "Make a volcano plot with only these 10 genes labelled", "Which pathways come up in the downregulated genes?", "What settings did you use?", "Make 5 slides for lab meeting", "Rerun with a stricter cutoff".
 
@@ -74,7 +127,7 @@ How it works:
 - **Privacy:** questions, results and tool outputs are sent to the Anthropic API. Use public data during the trial.
 - Each conversation is saved under `data/jobs/<run>/chat/<conversation>/`: the full API messages, the transcript the user sees, and the workspace.
 
-### Phase 5: chat-first setup, guardrails, code .zip, PowerPoint
+### Guardrails, setup chat, code .zip and PowerPoint
 
 - **Chat-first setup (open-weight).** The start page asks the user to describe the experiment in plain words and attach the counts and sample tables. On the next page the setup assistant (Qwen3 through Ollama, on this computer) replies with a complete setup card: comparison, control group, covariates, settings, and plot options. The user asks for changes in the chat ("also account for sex", "colour the PCA by batch", "label Krt5 on the volcano plot") or edits the card, then clicks **Approve and run**. Nothing runs before that. The model answers in a JSON schema built from the data and the code bank's manifest, so it can only name existing columns, groups and samples, and only set the code bank's parameters. Each setup is checked (confounded covariates, estimable design, valid values) and retried once if it fails. Reply text with numbers that are not in the data is replaced. Without Ollama, the built-in rules propose the setup. Code: `backend/app/agents/setup_chat.py`, prompt `agents/prompts/setup_chat.md`. Conversation: `data/uploads/<id>/setup_chat/main.json`.
 - **Guardrails for both chats** (`backend/app/guardrails.py`). The methods come from the code bank's manifest (`methods.allowed` / `methods.not_allowed`, code bank v0.2.0; older code banks use a built-in copy). Requests for another method (edgeR, limma/voom, per-gene t-tests, ComBat, clusterProfiler/Enrichr/GSVA, ...) get a fixed answer. Code the Claude chat writes is scanned before it runs: other methods, or installing packages, are blocked and logged in `blocked_code.jsonl`. Claude may still write its own code for plots, tables, slides and analyses that use the code bank's methods (e.g. another contrast from `dds.rds`). Reruns accept only code bank parameters.
@@ -82,27 +135,6 @@ How it works:
 - **Code .zip for every run** ("All code used (.zip)" on the run page, `GET /api/runs/<id>/code`). It contains the code bank at the exact commit the run used (`git archive`), `analysis/run_config.yaml` with every parameter, `run_analysis.sh`, R and package versions, input checksums (the input files themselves only with "Code + input files"), how the setup was chosen (with the setup conversation), and every script the chat assistant ran, with `reproduce.sh`. It is ready to attach as supplementary material.
 - **PowerPoint report** ("Download PowerPoint", `GET /api/runs/<id>/report/pptx`). An 11-slide 16:9 deck with the same checked narrative, figures and tables as the HTML/PDF report.
 - **Plot options** (code bank v0.2.0): `plot_palette`, `group_colours`, `up_colour` / `down_colour`, `volcano_label_genes`, `pca_colour_by`, `pca_shape_by`, `pca_label_samples`. They change only how the figures look.
-- Next: containers (Docker / Apptainer) for the Ada server, then SkyRiver.
-
-### Running on Ada (Apptainer)
-
-`containers/` has the Apptainer images (the site with R, the code bank and the FASTQ tools; Ollama for the model), `build.sh`, and SLURM scripts for Ada. `containers/ada/site.slurm` runs the site behind an ssh tunnel, and `containers/ada/upstream.slurm` runs the FASTQ steps as a batch job. See [containers/README.md](containers/README.md).
-
-### Omics Copilot: one site, several kinds of data
-
-The start page asks what kind of data you have: **Bulk RNA-seq** (everything above and below, now under `/bulk`), **Single-cell RNA-seq** (`/sc`), and placeholders for what comes next (CUT&RUN / CUT&Tag, with its own code bank). `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses.
-
-### Single-cell RNA-seq (`/sc`)
-
-Runs the code bank's `scrna` module (code bank v0.8.0+) with its own R: `codebank/scrna/install/install_scrna.sh` once per server puts R with Seurat, scDblFinder, harmony, SingleR, speckle and DESeq2 in `$COPILOT_HOME/envs/scrna` (or set `SCRNA_RSCRIPT`). Cell-type references are downloaded from Bioconductor's ExperimentHub on first use and cached in `$COPILOT_HOME/cache/experimenthub`.
-
-1. **Your data:** a folder on the server with one 10x output per sample (Cell Ranger's `filtered_feature_bc_matrix/`, also inside `outs/`, gzipped or not, or one `.h5` per sample), chosen with the server picker and used where it is; or a Seurat / SingleCellExperiment `.rds` (then choose the cell-metadata column that names the samples); or an uploaded `.zip` of sample folders or `.rds`. The page lists the samples and their cell counts.
-2. **Describe your experiment:** the setup assistant (the open-weight model) reads the description and the sample names and fills in each sample's group, the donor for paired designs (the same donor in both groups), the control and the cell-type reference that fits the tissue (Monaco for human blood, ImmGen for mouse immune cells, ...). It cannot leave samples out, choose methods or decide what the cells are. Without the model, rules read groups and donors from names like `donor101_ctrl`.
-3. **Setup and check:** edit anything in the table; "Check the setup" says what will run (paired design, at least 2 samples per group for the comparisons, a donor that appears in both groups, ...).
-4. **Results** (`/sc/<id>`): live progress per step, then tabs for the overview, cell types (with each cluster's markers, to check the labels), composition (propeller), genes per cell type (pseudobulk DESeq2: pick a cell type, search, significant only), quality (QC per sample, flags, doublets), methods & files (every table, everything as .zip, the Seurat object as .rds) and a chat about the results.
-5. **Guardrails:** the chat answers from the run's own files. A sentence that gives a cluster another cell type than the code bank's SingleR label, or makes a finding about a sample that the QC flags do not, is labelled as the assistant's own observation, with what the code bank found.
-
-Jobs live in `data/scrna/<id>/` (`job.json`, `samples.csv`, `config.yaml`, `console.log`, `runs/<code-bank run folder>/`); uploads in `data/scrna/uploads/`. Code: `backend/app/singlecell.py`, `frontend/src/pages/SingleCell.tsx`, `ScRun.tsx`, `OmicsHome.tsx`; tests: `backend/tests/test_singlecell.py` (`SCRNA_RSCRIPT=...` adds an end-to-end run of the real module).
 
 ### Splicing and isoform analyses ("Splicing & isoforms" tab)
 
@@ -162,6 +194,59 @@ The **Compare studies** page (also "Compare with another study" on a finished ru
 - Downloads: a self-contained HTML report (and PDF), all results (.zip), and the code (.zip: code bank at its commit, each study's results as compared, and `run_comparison.sh` to rerun it).
 - Comparisons are kept under `data/comparisons/`. Tests: `backend/tests/test_comparisons.py` (needs the compare module and R with fgsea and babelgene).
 
+## Single-cell RNA-seq (`/sc`)
+
+Runs the code bank's `scrna` module (code bank v0.8.0+) with its own R: `codebank/scrna/install/install_scrna.sh` once per server puts R with Seurat, scDblFinder, harmony, SingleR, speckle and DESeq2 in `$COPILOT_HOME/envs/scrna` (or set `SCRNA_RSCRIPT`). Cell-type references are downloaded from Bioconductor's ExperimentHub on first use and cached in `$COPILOT_HOME/cache/experimenthub`.
+
+1. **Your data:** a folder on the server with one 10x output per sample (Cell Ranger's `filtered_feature_bc_matrix/`, also inside `outs/`, gzipped or not, or one `.h5` per sample), chosen with the server picker and used where it is; or a Seurat / SingleCellExperiment `.rds` (then choose the cell-metadata column that names the samples); or an uploaded `.zip` of sample folders or `.rds`. The page lists the samples and their cell counts.
+2. **Describe your experiment:** the setup assistant (the open-weight model) reads the description and the sample names and fills in each sample's group, the donor for paired designs (the same donor in both groups), the control and the cell-type reference that fits the tissue (Monaco for human blood, ImmGen for mouse immune cells, ...). It cannot leave samples out, choose methods or decide what the cells are. Without the model, rules read groups and donors from names like `donor101_ctrl`.
+3. **Setup and check:** edit anything in the table; "Check the setup" says what will run (paired design, at least 2 samples per group for the comparisons, a donor that appears in both groups, ...).
+4. **Results** (`/sc/<id>`): live progress per step, then tabs for the overview, cell types (with each cluster's markers, to check the labels), composition (propeller), genes per cell type (pseudobulk DESeq2: pick a cell type, search, significant only), quality (QC per sample, flags, doublets), methods & files (every table, everything as .zip, the Seurat object as .rds) and a chat about the results.
+5. **Guardrails:** the chat answers from the run's own files. A sentence that gives a cluster another cell type than the code bank's SingleR label, or makes a finding about a sample that the QC flags do not, is labelled as the assistant's own observation, with what the code bank found.
+
+Jobs live in `data/scrna/<id>/` (`job.json`, `samples.csv`, `config.yaml`, `console.log`, `runs/<code-bank run folder>/`); uploads in `data/scrna/uploads/`. Code: `backend/app/singlecell.py`, `frontend/src/pages/SingleCell.tsx`, `ScRun.tsx`, `OmicsHome.tsx`; tests: `backend/tests/test_singlecell.py` (`SCRNA_RSCRIPT=...` adds an end-to-end run of the real module).
+
+## Shared by every kind of data
+
+### The chat panel (Copilot)
+
+A chat docked on the right of every page (a bottom sheet on phones; » hides it). A dropdown at its top chooses the
+model: **Ollama** (the open-weight model on this computer; nothing leaves it) or **Claude** (Anthropic API; needs the
+key in Settings, as the ⓘ next to it says). Each conversation starts with example questions for the page. What it does
+depends on the page (`frontend/src/components/Copilot.tsx`, `backend/app/copilot.py`):
+- setup pages (bulk and single-cell): the setup assistant, which fills in the setup card; nothing runs until you approve;
+- a bulk analysis: Claude's analysis agent (plots, tables, slides, reruns), or the open-weight model answering from the
+  run's result files (`/api/runs/<id>/copilot`), with the code bank's sample checks as the only source of sample findings;
+- a single-cell analysis: the single-cell chat with either model, with its cell-type, ranking and sample guardrails;
+- every other page: a site guide that answers questions and offers buttons that open a page or start an example
+  (only from a fixed list).
+
+### Interactive figures
+
+Every figure the code bank draws has an interactive version on the site, built from the table the figure was drawn
+from (`backend/app/figspecs.py`, `GET .../figspec/<figure path>`): bar charts, heatmaps, box plots, density curves,
+dot plots and scatter plots (volcano, MA, PCA, UMAP, dPSI, RRHO, dispersion, ...), with hover for the numbers behind
+each mark, drag to zoom, click to label, legends that hide a group, and "Save view (PNG)". Each figure card has a
+toggle to the code bank's own figure and a PNG download for papers. Since code bank v0.9.0 this includes the DESeq2
+dispersion fit, the single-cell marker dot plot and the per-cell QC plots.
+
+The site also draws figures the code bank does not (`GET /api/runs/<id>/viz/<name>`, `GET /api/sc/jobs/<id>/viz/<name>`),
+some for a gene or gene set the user picks:
+- **Bulk:** gene explorer (a gene's normalised counts per sample; click a row of the gene table), sample correlation,
+  the genes that drive the PCA, GSEA running score for any significant pathway, pathways and their genes, and a heatmap
+  of your own genes.
+- **Single-cell:** gene explorer (any gene on the UMAP and per cell type and group, from the code bank's sparse
+  expression export), cell-type shares by group, volcano plots of every cell type side by side, and samples on a
+  pseudobulk PCA per cell type.
+
+Results tables sort by any column. Frontend: `frontend/src/components/Chart.tsx`, `Scatter.tsx`, `FigureCard.tsx`,
+`InteractivePlots.tsx`, `SortTable.tsx`. Runs made with an earlier code bank keep their images and say when the data
+for a new figure is missing.
+
+### Running on Ada (Apptainer)
+
+`containers/` has the Apptainer images (the site with R, the code bank and the FASTQ tools; Ollama for the model), `build.sh`, and SLURM scripts for Ada. `containers/ada/site.slurm` runs the site behind an ssh tunnel, and `containers/ada/upstream.slurm` runs the FASTQ steps as a batch job. See [containers/README.md](containers/README.md).
+
 ### Measuring the assistant
 
 `backend/eval/setup_cases.yaml` holds 27 sample tables with the setup a bioinformatician would choose (paired designs, confounded batches, controls named shNT, DMSO, sham, pre, normoxia...). Score a model against it:
@@ -175,16 +260,18 @@ cd backend
 
 The plan's target is 95% fully correct. Add a case whenever the site gets a setup wrong during the trial.
 
-If `Rscript` is not on your PATH (e.g. R installed from the CRAN .pkg on macOS is usually fine, but a custom install may not be), start with `RSCRIPT=/path/to/Rscript ./start.sh`.
+## Adding a new kind of data (CUT&RUN, ATAC-seq, ...)
 
-## Using it
-
-1. **Upload** a counts table and a sample table, or pick an example dataset. Templates are linked on the start page.
-2. **Check & set up.** The files are checked straight away and problems are explained in plain language (sample names that do not match, TPM instead of raw counts, ...). The comparison is pre-filled with a suggestion (which column holds the groups, which group is the control, what to account for), with the reasons shown. Change anything with the dropdowns.
-3. **Run.** The analysis runs in the background with per-step progress. It takes about a minute for a typical dataset.
-4. **Results.** Tabs for the summary and warnings, quality control, sample PCA and clustering, the searchable gene table with volcano and MA plots, the heatmap, pathways, and methods with every setting and software version. Download the HTML report (print to PDF from the browser), the gene tables, the methods text, or everything as a zip.
-
-Each analysis is kept under `data/jobs/` with the code bank's complete run folder (inputs, parameters, logs, provenance). Uploads are under `data/uploads/`. Both are ignored by git.
+1. **A code bank** for the data family, built like rnaseq-codebank: tested R (or other) scripts, a `manifest/tools.yaml`
+   with every step, parameter, output, allowed / not-allowed method and figure, test data with planted effects, and a
+   release script. One code bank per family keeps each one small, testable and independently versioned; closely related
+   assays can share one (bulk and single-cell RNA-seq share rnaseq-codebank and its DESeq2 code).
+2. **A workspace on the site**, like single-cell's: inputs (upload or files on the server), a setup chat that reads the
+   samples, checks, a background job that runs the code bank, and results pages that read its outputs. Shared pieces
+   are reused: the server file picker, jobs and progress, interactive figures, sortable tables, chats with guardrails,
+   the code .zip.
+3. **An entry in `/api/data-types`** (`backend/app/main.py`), which turns the start page's placeholder card into a
+   working one, with the install status of its software.
 
 ## Development
 
@@ -226,12 +313,18 @@ backend/app/
   release/            code bank releases on the server: staging copy, release agent, review, approve (ops/release)
   geo.py              import a public dataset from GEO by GSE ID
   comparisons.py      cross-study comparison of finished runs and published tables (compare module)
+  singlecell.py       single-cell RNA-seq: inputs, setup assistant, jobs (scrna module), results, chat with guardrails
+  igv.py, sashimi_pgt.py  IGV data for splicing events; sashimi plots (pyGenomeTracks or built in)
+  fastq.py            Start from FASTQ: the code bank's upstream pipeline on reads already on the server
+  plots.py            data for the volcano/MA, PCA and UMAP plots (every gene, every cell)
+  figspecs.py         interactive versions of the code bank's figures, built from the tables they are drawn from
 backend/eval/         benchmark of sample tables with expected setups, and the scoring script
 frontend/src/
-  pages/              Home (upload / GEO / examples), Dataset (check & set up), Run (progress & results), Runs,
+  pages/              OmicsHome (choose the kind of data), Home (bulk: upload / GEO / examples), Dataset (check & set up),
+                      Run (progress & results), Igv, Fastq, SingleCell and ScRun (single-cell), Runs,
                       Compare (pick studies) and Comparison (results)
-  components/         shared UI, gene table, pathways
-codebank/             git submodule: rnaseq-codebank
+  components/         shared UI, gene table, pathways, splicing & isoforms, interactive charts and figure cards
+codebank/             git submodule: rnaseq-codebank (bulk and single-cell RNA-seq); other data types get their own code bank
 ops/release           integrate / approve / preview / status / rollback of code bank releases (docs/RELEASES.md)
 containers/           Apptainer images and the SLURM jobs for Ada (site, release, FASTQ)
 ```

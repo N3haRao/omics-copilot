@@ -1,15 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, codeZipUrl, fileUrl, type AgentWarnings, type Job, type ReportStatus, type Results } from "../api";
-import { Badge, Figures, Markdown, Notice, SourceTag, Stepper, Tabs } from "../components/common";
+import { InteractivePca, InteractiveVolcano } from "../components/InteractivePlots";
+import { VizCard } from "../components/FigureCard";
+import { useSort } from "../components/SortTable";
+import { Badge, Figures, Markdown, Notice, PngLinks, SourceTag, Stepper, Tabs } from "../components/common";
 import ChatTab from "../components/ChatTab";
+import { useCopilot, useOpenCopilot, type DockMessage } from "../components/Copilot";
+import type { ScMessage } from "../api";
 import DeTab from "../components/DeTab";
 import ExtrasTab from "../components/ExtrasTab";
 import PathwaysTab from "../components/PathwaysTab";
 import { fmtInt, fmtNum, fmtP, fmtTime, geneLabel } from "../format";
 
 const RUNNING = new Set(["queued", "running"]);
-type TabId = "overview" | "chat" | "qc" | "samples" | "de" | "heatmap" | "pathways" | "extras" | "methods";
+type TabId = "overview" | "qc" | "samples" | "de" | "heatmap" | "pathways" | "extras" | "methods";
 
 export default function Run() {
   const { jobId = "" } = useParams();
@@ -95,6 +100,7 @@ export default function Run() {
         </Notice>
       )}
 
+      {results && <BulkCopilot job={job} r={results} />}
       {results && (
         <>
           <Downloads jobId={jobId} results={results} report={report} busy={reportBusy} error={reportError}
@@ -104,7 +110,6 @@ export default function Run() {
             onChange={setTab}
             tabs={[
               { id: "overview", label: "Summary" },
-              { id: "chat", label: "Ask (chat)" },
               { id: "qc", label: "Quality control" },
               { id: "samples", label: "Samples (PCA)" },
               { id: "de", label: "Differential expression" },
@@ -115,11 +120,10 @@ export default function Run() {
             ]}
           />
           {tab === "overview" && <Overview jobId={jobId} r={results} onTab={setTab} report={report} />}
-          {tab === "chat" && <ChatTab job={job} />}
           {tab === "qc" && <QcTab jobId={jobId} r={results} />}
           {tab === "samples" && <SamplesTab jobId={jobId} r={results} />}
           {tab === "de" && <DeTab jobId={jobId} r={results} />}
-          {tab === "heatmap" && <Figures jobId={jobId} figures={results.figures.heatmap} />}
+          {tab === "heatmap" && <HeatmapTab jobId={jobId} r={results} />}
           {tab === "pathways" && <PathwaysTab jobId={jobId} r={results} />}
           {tab === "extras" && <ExtrasTab job={job} />}
           {tab === "methods" && <MethodsTab job={job} r={results} />}
@@ -221,8 +225,6 @@ function Overview({ jobId, r, onTab, report }: {
   const s = r.summary;
   const p = r.resolved_params;
   const groups = Object.entries(s.group_sizes ?? {}).map(([g, n]) => `${g} (${n})`).join(" and ");
-  const volcano = r.figures.de.find((f) => f.path.endsWith("volcano_plot.png"));
-  const pca = r.figures.samples.find((f) => f.path.endsWith("pca_plot.png"));
   const assoc = r.exploratory.summary?.pc_association ?? [];
   const cond = assoc.find((a) => a.variable === p.condition);
   return (
@@ -283,9 +285,43 @@ function Overview({ jobId, r, onTab, report }: {
       <p className="muted small">
         Full table in the <button className="link" onClick={() => onTab("de")}>Differential expression</button> tab.
       </p>
-      <Figures jobId={jobId} figures={[pca, volcano].filter((f): f is NonNullable<typeof f> => !!f)} />
+      <div className="grid-2">
+        <section className="card"><h2>Samples (PCA)</h2><InteractivePca jobId={jobId} colour={p.condition} height={380} /></section>
+        <section className="card"><h2>Genes (volcano)</h2><InteractiveVolcano jobId={jobId} r={r} height={380} /></section>
+      </div>
+      <p className="muted small">The code bank's figures for papers (PNG, 300 dpi) are in the Samples and Differential expression tabs.</p>
     </>
   );
+}
+
+// The chat about this run lives in the panel on the right: Claude's analysis agent (plots, tables, slides, reruns),
+// or the open-weight model answering from the result files
+function BulkCopilot({ job, r }: { job: Job; r: Results }) {
+  const [t, setT] = useState<ScMessage[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [search] = useSearchParams();
+  const openChat = useOpenCopilot();
+  useEffect(() => { api.copilot.run(job.id).then((x) => setT(x.transcript)).catch(() => undefined); }, [job.id]);
+  useEffect(() => { if (search.get("tab") === "chat") openChat(); }, [search, openChat]);
+  const p = r.resolved_params;
+  const top = r.summary.top_up?.[0];
+  useCopilot({
+    key: `run:${job.id}`, title: `About this analysis: ${p.test_level} vs ${p.reference_level}`,
+    examples: ["Summarise the main findings in three sentences.",
+      `Is ${top ? (top.gene_symbol || top.gene_id) : "my favourite gene"} higher in ${p.test_level}? How strong is the evidence?`,
+      "Which pathways change, and in which direction?"],
+    messages: t.map((m): DockMessage => ({ role: m.role, text: m.text, files: m.files, model: m.model })),
+    busy, busyText: "Reading the results…",
+    send: async (text, model) => {
+      setT((cur) => [...cur, { role: "user", text }]); setBusy(true);
+      try { setT((await api.copilot.ask(job.id, text, model)).transcript); }
+      catch (e) { setT((cur) => [...cur, { role: "guardrail", text: (e as Error).message }]); }
+      finally { setBusy(false); }
+    },
+    reset: async () => setT((await api.copilot.reset(job.id)).transcript),
+    render: (model) => (model === "claude" ? <ChatTab job={job} compact /> : null),
+  });
+  return null;
 }
 
 function RunWarnings({ jobId, warnings }: { jobId: string; warnings: string[] }) {
@@ -357,7 +393,7 @@ function TopGenes({ title, genes, kind }: { title: string; genes: Results["summa
 }
 
 function QcTab({ jobId, r }: { jobId: string; r: Results }) {
-  const rows = r.qc.metrics;
+  const t = useSort(r.qc.metrics);
   return (
     <>
       <section className="card">
@@ -365,11 +401,11 @@ function QcTab({ jobId, r }: { jobId: string; r: Results }) {
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Sample</th><th>Group</th><th className="num">Reads (millions)</th><th className="num">Genes detected</th>
-                <th className="num">% genes with zero reads</th><th>Flags</th></tr>
+              <tr>{t.th("sample_id", "Sample")}{t.th("group", "Group")}{t.th("library_size_millions", "Reads (millions)", { num: true })}
+                {t.th("detected_genes", "Genes detected", { num: true })}{t.th("pct_zero_genes", "% genes with zero reads", { num: true })}{t.th("flags", "Flags")}</tr>
             </thead>
             <tbody>
-              {rows.map((m) => (
+              {t.sorted.map((m) => (
                 <tr key={m.sample_id}>
                   <td>{m.sample_id}</td><td>{m.group}</td>
                   <td className="num">{m.library_size_millions}</td>
@@ -383,6 +419,24 @@ function QcTab({ jobId, r }: { jobId: string; r: Results }) {
         </div>
       </section>
       <Figures jobId={jobId} figures={r.figures.qc} />
+    </>
+  );
+}
+
+function HeatmapTab({ jobId, r }: { jobId: string; r: Results }) {
+  const [genes, setGenes] = useState("");
+  const [draft, setDraft] = useState("");
+  return (
+    <>
+      <Figures jobId={jobId} figures={r.figures.heatmap} />
+      <div className="figure-cards one">
+        <VizCard name="custom_heatmap" url={`/api/runs/${jobId}/viz/custom_heatmap`} params={{ genes }}
+          wait={genes ? undefined : "Type the genes you are interested in above (names or IDs, separated by spaces or commas), then Show."}
+          title="Your own heatmap" caption="Expression (VST, scaled per gene) of the genes you choose, in every sample. Up to 80 genes."
+          controls={<form className="gene-input" onSubmit={(e) => { e.preventDefault(); setGenes(draft.trim()); }}>
+            <input type="search" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="e.g. FKBP5 PER1 TSC22D3 KLF15" aria-label="Genes" style={{ width: 260 }} />
+            <button type="submit" className="secondary small-btn" disabled={!draft.trim()}>Show</button></form>} />
+      </div>
     </>
   );
 }
@@ -417,7 +471,15 @@ function SamplesTab({ jobId, r }: { jobId: string; r: Results }) {
           )}
         </section>
       )}
-      <Figures jobId={jobId} figures={r.figures.samples} />
+      <section className="card"><h2>PCA</h2><InteractivePca jobId={jobId} colour={r.resolved_params.condition} />
+        <PngLinks jobId={jobId} figures={r.figures.samples.filter((f) => /pca_(plot|by_.+)\.png$/.test(f.path))} /></section>
+      <div className="figure-cards">
+        <VizCard name="sample_correlation" url={`/api/runs/${jobId}/viz/sample_correlation`} title="Sample-to-sample correlation"
+          caption="Pearson correlation of every pair of samples (VST, all genes), clustered." />
+        <VizCard name="pca_loadings" url={`/api/runs/${jobId}/viz/pca_loadings`} title="Genes that drive the PCA"
+          caption="The genes with the largest loadings on each component." />
+      </div>
+      <Figures jobId={jobId} figures={r.figures.samples.filter((f) => !/pca_(plot|by_.+)\.png$/.test(f.path))} />
     </>
   );
 }
