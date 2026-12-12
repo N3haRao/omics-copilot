@@ -5,13 +5,15 @@ import { InteractivePca, InteractiveVolcano } from "../components/InteractivePlo
 import { useSort } from "../components/SortTable";
 import { Badge, Figures, Markdown, Notice, PngLinks, SourceTag, Stepper, Tabs } from "../components/common";
 import ChatTab from "../components/ChatTab";
+import { useCopilot, useOpenCopilot, type DockMessage } from "../components/Copilot";
+import type { ScMessage } from "../api";
 import DeTab from "../components/DeTab";
 import ExtrasTab from "../components/ExtrasTab";
 import PathwaysTab from "../components/PathwaysTab";
 import { fmtInt, fmtNum, fmtP, fmtTime, geneLabel } from "../format";
 
 const RUNNING = new Set(["queued", "running"]);
-type TabId = "overview" | "chat" | "qc" | "samples" | "de" | "heatmap" | "pathways" | "extras" | "methods";
+type TabId = "overview" | "qc" | "samples" | "de" | "heatmap" | "pathways" | "extras" | "methods";
 
 export default function Run() {
   const { jobId = "" } = useParams();
@@ -97,6 +99,7 @@ export default function Run() {
         </Notice>
       )}
 
+      {results && <BulkCopilot job={job} r={results} />}
       {results && (
         <>
           <Downloads jobId={jobId} results={results} report={report} busy={reportBusy} error={reportError}
@@ -106,7 +109,6 @@ export default function Run() {
             onChange={setTab}
             tabs={[
               { id: "overview", label: "Summary" },
-              { id: "chat", label: "Ask (chat)" },
               { id: "qc", label: "Quality control" },
               { id: "samples", label: "Samples (PCA)" },
               { id: "de", label: "Differential expression" },
@@ -117,7 +119,6 @@ export default function Run() {
             ]}
           />
           {tab === "overview" && <Overview jobId={jobId} r={results} onTab={setTab} report={report} />}
-          {tab === "chat" && <ChatTab job={job} />}
           {tab === "qc" && <QcTab jobId={jobId} r={results} />}
           {tab === "samples" && <SamplesTab jobId={jobId} r={results} />}
           {tab === "de" && <DeTab jobId={jobId} r={results} />}
@@ -290,6 +291,36 @@ function Overview({ jobId, r, onTab, report }: {
       <p className="muted small">The code bank's figures for papers (PNG, 300 dpi) are in the Samples and Differential expression tabs.</p>
     </>
   );
+}
+
+// The chat about this run lives in the panel on the right: Claude's analysis agent (plots, tables, slides, reruns),
+// or the open-weight model answering from the result files
+function BulkCopilot({ job, r }: { job: Job; r: Results }) {
+  const [t, setT] = useState<ScMessage[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [search] = useSearchParams();
+  const openChat = useOpenCopilot();
+  useEffect(() => { api.copilot.run(job.id).then((x) => setT(x.transcript)).catch(() => undefined); }, [job.id]);
+  useEffect(() => { if (search.get("tab") === "chat") openChat(); }, [search, openChat]);
+  const p = r.resolved_params;
+  const top = r.summary.top_up?.[0];
+  useCopilot({
+    key: `run:${job.id}`, title: `About this analysis: ${p.test_level} vs ${p.reference_level}`,
+    examples: ["Summarise the main findings in three sentences.",
+      `Is ${top ? (top.gene_symbol || top.gene_id) : "my favourite gene"} higher in ${p.test_level}? How strong is the evidence?`,
+      "Which pathways change, and in which direction?"],
+    messages: t.map((m): DockMessage => ({ role: m.role, text: m.text, files: m.files, model: m.model })),
+    busy, busyText: "Reading the results…",
+    send: async (text, model) => {
+      setT((cur) => [...cur, { role: "user", text }]); setBusy(true);
+      try { setT((await api.copilot.ask(job.id, text, model)).transcript); }
+      catch (e) { setT((cur) => [...cur, { role: "guardrail", text: (e as Error).message }]); }
+      finally { setBusy(false); }
+    },
+    reset: async () => setT((await api.copilot.reset(job.id)).transcript),
+    render: (model) => (model === "claude" ? <ChatTab job={job} compact /> : null),
+  });
+  return null;
 }
 
 function RunWarnings({ jobId, warnings }: { jobId: string; warnings: string[] }) {
