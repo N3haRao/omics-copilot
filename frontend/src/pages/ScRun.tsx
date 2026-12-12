@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api, scFileUrl, type DePoints, type Figure, type ScMessage, type ScOverview, type UmapPoints } from "../api";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
 import { UmapPlot, useGeneLabels, Volcano } from "../components/InteractivePlots";
 import { FigureCards } from "../components/FigureCard";
+import { useCopilot, type DockMessage } from "../components/Copilot";
 import { useSort } from "../components/SortTable";
 import { fmtTime } from "../format";
 
 // One single-cell analysis: progress while it runs, then the results (overview, cell types, composition, differential
 // expression per cell type, QC, methods and files) and a chat about them.
 
-type Tab = "overview" | "types" | "composition" | "de" | "qc" | "files" | "chat";
+type Tab = "overview" | "types" | "composition" | "de" | "qc" | "files";
 const RUNNING = new Set(["queued", "running"]);
 const STEP_LABELS: Record<string, string> = {
   SC01_validate_scrna: "Check the inputs", SC02_cell_qc: "Cell quality control", SC03_doublets: "Doublets",
@@ -67,6 +66,7 @@ export default function ScRun() {
       <p className="muted small">{ov.samples.length} samples · started {fmtTime(ov.created)}{ov.finished ? ` · finished ${fmtTime(ov.finished)}` : ""}
         {" "}· cell types: {refs[String(ov.config.annotation_reference)] ?? String(ov.config.annotation_reference)}{(ov.config.covariates as string[] | undefined)?.length ? " · paired by donor" : ""}</p>
 
+      <ScCopilot ov={ov} done={done} />
       {!done && <Progress ov={ov} onCancel={async () => setOv({ ...ov, ...(await api.sc.cancel(jobId)) })} />}
 
       {done && (
@@ -80,14 +80,13 @@ export default function ScRun() {
           </div>
           <Tabs<Tab> active={tab} onChange={setTab} tabs={[
             { id: "overview", label: "Overview" }, { id: "types", label: "Cell types" }, { id: "composition", label: "Composition" },
-            { id: "de", label: "Genes per cell type" }, { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }, { id: "chat", label: "Ask about the results" }]} />
+            { id: "de", label: "Genes per cell type" }, { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }]} />
           {tab === "overview" && <Overview ov={ov} />}
           {tab === "types" && <CellTypes ov={ov} />}
           {tab === "composition" && <Composition ov={ov} />}
           {tab === "de" && <De ov={ov} />}
           {tab === "qc" && <Quality ov={ov} />}
           {tab === "files" && <Files ov={ov} />}
-          {tab === "chat" && <Chat jobId={jobId} />}
         </>
       )}
     </>
@@ -351,35 +350,28 @@ function Files({ ov }: { ov: ScOverview }) {
   );
 }
 
-function Chat({ jobId }: { jobId: string }) {
+// The chat about these results lives in the panel on the right (either model)
+function ScCopilot({ ov, done }: { ov: ScOverview; done: boolean }) {
   const [t, setT] = useState<ScMessage[]>([]);
-  const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { api.sc.chat(jobId).then((r) => setT(r.transcript)).catch(() => undefined); }, [jobId]);
-  async function ask() {
-    const text = q.trim();
-    if (!text || busy) return;
-    setBusy(true); setErr(null); setT([...t, { role: "user", text }]); setQ("");
-    try { setT((await api.sc.ask(jobId, text)).transcript); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
-  }
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } };
-  return (
-    <section className="card">
-      <p className="muted small" style={{ marginTop: 0 }}>Ask about these results, for example "which cell types respond most?" or "is ISG15 up in monocytes?".
-        The assistant answers from this analysis's result files. It explains the code bank's cell types and QC flags; it does not assign its own.</p>
-      {err && <Notice kind="fail">{err}</Notice>}
-      <div className="chat-log">
-        {t.map((m, i) => m.role === "user" ? <div key={i} className="msg user">{m.text}</div>
-          : m.role === "guardrail" ? <Notice key={i} kind="warning">{m.text}</Notice>
-          : <div key={i} className="msg assistant md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown>
-              {(m.files?.length ?? 0) > 0 && <p className="muted small">From: {m.files!.join(", ")}</p>}</div>)}
-        {busy && <div className="msg assistant muted"><span className="spinner" /> Reading the results…</div>}
-      </div>
-      <div className="chat-input">
-        <textarea rows={2} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Ask a question" aria-label="Question" />
-        <button onClick={ask} disabled={!q.trim() || busy}>Send</button>
-      </div>
-    </section>
-  );
+  useEffect(() => { if (done) api.sc.chat(ov.id).then((r) => setT(r.transcript)).catch(() => undefined); }, [ov.id, done]);
+  const cfg = ov.config as Record<string, unknown>;
+  const test = String(cfg.test_level ?? "the test group");
+  const types = Object.keys(ov.pseudobulk?.cell_types ?? {});
+  useCopilot({
+    key: `sc:${ov.id}`, title: `About this analysis: ${ov.title}`,
+    examples: [`Which cell types respond most in ${test}?`, `Is ISG15 up in ${types[1] ?? types[0] ?? "B cells"}?`,
+      "How many cells passed quality control in each sample?"],
+    messages: t.map((m): DockMessage => ({ role: m.role, text: m.text, files: m.files, model: m.model })),
+    busy, busyText: "Reading the results…",
+    disabled: done ? undefined : "The chat opens when the analysis has finished.",
+    send: async (text, model) => {
+      setT((cur) => [...cur, { role: "user", text }]); setBusy(true);
+      try { setT((await api.sc.ask(ov.id, text, model)).transcript); }
+      catch (e) { setT((cur) => [...cur, { role: "guardrail", text: (e as Error).message }]); }
+      finally { setBusy(false); }
+    },
+    reset: async () => setT((await api.sc.resetChat(ov.id)).transcript),
+  });
+  return null;
 }
