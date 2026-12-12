@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import Scatter, { groupColor } from "./Scatter";
+import Scatter, { groupColor, themeColour } from "./Scatter";
 import { UmapPlot } from "./InteractivePlots";
 import type { UmapPoints } from "../api";
 
@@ -76,6 +76,17 @@ function colours() {
     surface: css("--surface", "#ffffff"), up: css("--up", "#d55e00"), down: css("--down", "#0072b2"), accent: css("--accent", "#1f6feb") };
 }
 
+// Theme colours for the scales (styles.css: --heat-up, --heat-down, --heat-low, --heat-high), as RGB
+const rgbCache = new Map<string, { t: number; v: number[] }>();
+function rgbOf(name: string, fb: number[]): number[] {
+  const c = rgbCache.get(name);
+  if (c && Date.now() - c.t < 1000) return c.v;
+  const h = css(name, "").replace("#", "");
+  const v = /^[0-9a-f]{6}$/i.test(h) ? [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) : fb;
+  rgbCache.set(name, { t: Date.now(), v });
+  return v;
+}
+
 // Colour scales: blue-white-orange (diverging, centred on 0) and white-to-blue (sequential)
 function lerp(a: number[], b: number[], t: number) { return a.map((x, i) => Math.round(x + (b[i] - x) * t)); }
 const hex = (c: number[]) => `rgb(${c[0]},${c[1]},${c[2]})`;
@@ -85,10 +96,10 @@ function scaleColour(v: number | null, lo: number, hi: number, kind: "diverging"
   const mid = dark ? [40, 44, 52] : [247, 247, 247];
   if (kind === "diverging") {
     const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1, t = Math.max(-1, Math.min(1, v / m));
-    return hex(t >= 0 ? lerp(mid, [213, 94, 0], t) : lerp(mid, [0, 114, 178], -t));
+    return hex(t >= 0 ? lerp(mid, rgbOf("--heat-up", [213, 94, 0]), t) : lerp(mid, rgbOf("--heat-down", [0, 114, 178]), -t));
   }
   const t = hi > lo ? Math.max(0, Math.min(1, (v - lo) / (hi - lo))) : 0;
-  return hex(lerp(dark ? [30, 36, 46] : [239, 246, 255], [8, 48, 107], t));
+  return hex(lerp(dark ? [30, 36, 46] : rgbOf("--heat-low", [239, 246, 255]), rgbOf("--heat-high", [8, 48, 107]), t));
 }
 
 function Tip({ tip }: { tip: { x: number; y: number; body: ReactNode; w: number } | null }) {
@@ -138,9 +149,9 @@ function Bar({ s, name }: { s: BarSpec & ChartSpec; name: string }) {
   const [sortBy, setSortBy] = useState<"given" | "value">("given");
   const C = colours();
   const horiz = s.orientation === "h";
-  const series = s.series.map((x, i) => ({ ...x, color: x.color ?? (s.series.length === 1 ? C.accent : groupColor(i)) }));
+  const series = s.series.map((x, i) => ({ ...x, color: themeColour(x.color) ?? (s.series.length === 1 ? C.accent : groupColor(i)) }));
   const catGroups = s.categoryGroups && s.series.length === 1 ? [...new Set(s.categoryGroups)] : [];
-  const catColour = (ci: number) => s.categoryColors?.[ci] ?? (catGroups.length ? groupColor(catGroups.indexOf(s.categoryGroups![ci])) : undefined);
+  const catColour = (ci: number) => themeColour(s.categoryColors?.[ci]) ?? (catGroups.length ? groupColor(catGroups.indexOf(s.categoryGroups![ci])) : undefined);
   const vis = series.map((_, i) => !hidden.has(i));
   const total = (ci: number) => series.reduce((a, x, i) => a + (vis[i] ? x.values[ci] ?? 0 : 0), 0);
   const order = useMemo(() => {
@@ -200,7 +211,7 @@ function Bar({ s, name }: { s: BarSpec & ChartSpec; name: string }) {
   return (
     <div>
       <Legend items={s.series.length > 1 ? series : []} hidden={hidden}
-        before={[...(s.legendItems ?? []), ...catGroups.map((g, i) => ({ name: g, color: groupColor(i) }))]} toggle={(i) => { const h = new Set(hidden); if (h.has(i)) h.delete(i); else h.add(i); if (h.size < series.length) setHidden(h); }}
+        before={[...(s.legendItems ?? []).map((g) => ({ ...g, color: themeColour(g.color)! })), ...catGroups.map((g, i) => ({ name: g, color: groupColor(i) }))]} toggle={(i) => { const h = new Set(hidden); if (h.has(i)) h.delete(i); else h.add(i); if (h.size < series.length) setHidden(h); }}
         extra={<>{n > 2 && !s.stacked && <button type="button" className="secondary small-btn" onClick={() => setSortBy(sortBy === "given" ? "value" : "given")}>
           {sortBy === "given" ? "Sort by value" : "Original order"}</button>}
           <button type="button" className="secondary small-btn" onClick={() => savePng(svg.current, name)}>Save view (PNG)</button></>} />
@@ -233,7 +244,7 @@ function Heatmap({ s, name }: { s: HeatmapSpec & ChartSpec; name: string }) {
   const svg = useRef<SVGSVGElement>(null);
   const [tip, setTip] = useState<{ x: number; y: number; body: ReactNode; w: number } | null>(null);
   const C = colours();
-  const dark = window.matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
+  const dark = false;  // one light theme
   let lo = Infinity, hi = -Infinity;
   for (const r of s.values) for (const v of r) if (v !== null && Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   if (s.zMin !== undefined) lo = s.zMin; if (s.zMax !== undefined) hi = s.zMax;
@@ -391,7 +402,7 @@ function Dot({ s, name }: { s: DotSpec & ChartSpec; name: string }) {
   const svg = useRef<SVGSVGElement>(null);
   const [tip, setTip] = useState<{ x: number; y: number; body: ReactNode; w: number } | null>(null);
   const C = colours();
-  const dark = window.matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
+  const dark = false;  // one light theme
   const n = s.rows.length, longest = Math.max(...s.rows.map((r) => r.length), 4);
   const M = { l: Math.min(330, 12 + longest * 6.4), r: 110, t: 10, b: 40 }, band = 24, height = M.t + M.b + n * band;
   const plotW = w - M.l - M.r;
@@ -433,7 +444,7 @@ function SpecScatter({ s, name }: { s: ScatterSpec & ChartSpec; name: string }) 
   const [labelled, setLabelled] = useState<Set<number>>(() => new Set(s.labelled ?? []));
   const x = useMemo(() => s.x.map((v) => (v === null ? NaN : v)), [s.x]);
   const y = useMemo(() => s.y.map((v) => (v === null ? NaN : v)), [s.y]);
-  const groups = s.groups.map((g, i) => ({ name: g.name, color: g.color ?? groupColor(i), count: s.group.filter((k) => k === i).length }));
+  const groups = s.groups.map((g, i) => ({ name: g.name, color: themeColour(g.color) ?? groupColor(i), count: s.group.filter((k) => k === i).length }));
   return (
     <Scatter x={x} y={y} group={s.group} groups={groups} radius={s.radius ?? (s.x.length > 5000 ? 1.8 : 2.8)} height={s.height ?? 440}
       label={(i) => s.label?.[i] ?? ""} labelled={labelled}
