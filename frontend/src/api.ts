@@ -511,8 +511,8 @@ export const api = {
   startRun: (uploadId: string, s: Settings, origin?: SetupOrigin) =>
     request<Job>("/api/runs", json({ upload_id: uploadId, ...s, setup_origin: origin ?? null })),
   setupChat: (id: string) => request<SetupChatState>(`/api/uploads/${id}/setup-chat`),
-  sendSetupChat: (id: string, text: string, current?: Settings) =>
-    request<SetupChatState>(`/api/uploads/${id}/setup-chat`, json({ text, current: current ?? null })),
+  sendSetupChat: (id: string, text: string, current?: Settings, model?: ChatModelId) =>
+    request<SetupChatState>(`/api/uploads/${id}/setup-chat`, json({ text, current: current ?? null, model: model ?? null })),
   resetSetupChat: (id: string) => request<SetupChatState>(`/api/uploads/${id}/setup-chat`, { method: "DELETE" }),
   agentStatus: () => request<{ available: boolean; model: string; detail: string }>("/api/agent/status"),
   agentSetup: (id: string, condition?: string) =>
@@ -618,8 +618,8 @@ export const api = {
       return request<{ upload_id: string; path: string; kind: "tenx" | "rds" }>("/api/sc/uploads", { method: "POST", body: form });
     },
     inspect: (input: ScInput) => request<ScInputInfo>("/api/sc/inspect", json(input)),
-    assist: (samples: ScSample[], messages: ScMessage[], current: Partial<ScSpec>) =>
-      request<ScProposal>("/api/sc/assist", json({ samples, messages, current })),
+    assist: (samples: ScSample[], messages: ScMessage[], current: Partial<ScSpec>, model?: ChatModelId) =>
+      request<ScProposal>("/api/sc/assist", json({ samples, messages, current, model: model ?? null })),
     check: (spec: ScSpec) => request<{ ok: boolean; lines: { status: "pass" | "note" | "fail"; text: string }[] }>("/api/sc/check", json(spec)),
     start: (spec: ScSpec) => request<ScJob>("/api/sc/jobs", json(spec)),
     jobs: () => request<ScJob[]>("/api/sc/jobs"),
@@ -632,9 +632,25 @@ export const api = {
       request<{ cell_type: string; total: number; rows: ScDeRow[] }>(
         `/api/sc/jobs/${id}/de?` + new URLSearchParams({ cell_type: cellType, q, significant: String(significant) })),
     chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`),
-    ask: (id: string, question: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, json({ question })),
+    ask: (id: string, question: string, model?: ChatModelId) =>
+      request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, json({ question, model: model ?? null })),
+    resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, { method: "DELETE" }),
+  },
+  copilot: {
+    status: () => request<CopilotStatus>("/api/copilot/status"),
+    guide: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
+      request<{ text: string; actions: CopilotAction[]; model: string | null }>("/api/copilot/guide", json({ message, page, history, model })),
+    run: (id: string) => request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`),
+    ask: (id: string, question: string, model: ChatModelId) =>
+      request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, json({ question, model })),
+    reset: (id: string) => request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, { method: "DELETE" }),
   },
 };
+
+// The chat panel
+export type ChatModelId = "ollama" | "claude";
+export type CopilotStatus = Record<ChatModelId, { available: boolean; model: string; detail: string }>;
+export type CopilotAction = { label: string; action: string };
 
 export interface DataType {
   id: string; title: string; status: "ready" | "not_installed" | "coming"; path: string | null; description: string; why?: string | null; runs?: number;
