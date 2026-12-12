@@ -636,7 +636,7 @@ FIGURES = [
     ("SC09_pseudobulk_de/de_genes_per_cell_type.png", "Genes per cell type", "Significant genes per cell type (pseudobulk DESeq2)."),
     ("SC09_pseudobulk_de/top_genes_heatmap.png", "Top genes", "log2 fold change of each cell type's top genes, across cell types."),
     ("SC06_markers/markers_dotplot.png", "Marker genes", "Top 3 marker genes of each cluster (they describe clusters, not the groups)."),
-    ("SC02_cell_qc/qc_violins.png", "Cell QC", "UMIs, genes and % mitochondrial per sample; orange marks: the limits used."),
+    ("SC02_cell_qc/qc_violins.png", "Cell QC", "UMIs, genes and % mitochondrial per sample, and the QC limits used (in the code bank figure: orange marks; interactive: in the tooltip)."),
     ("SC02_cell_qc/qc_scatter.png", "UMIs vs genes", "Each cell, coloured by % mitochondrial UMIs."),
     ("SC03_doublets/doublet_rates.png", "Doublets", "Doublets called per sample (bar) and the rate expected from the number of cells (line)."),
     ("SC04_normalise_integrate/pca_elbow.png", "PCA", "Variance per component; the dashed line marks the components used."),
