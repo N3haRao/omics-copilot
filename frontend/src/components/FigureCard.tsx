@@ -68,3 +68,42 @@ export function FigureCards({ items, empty }: { items: FigureItem[]; empty?: str
   if (!items.length) return empty ? <p className="muted">{empty}</p> : null;
   return <div className="figure-cards">{items.map((f) => <FigureCard key={f.key} f={f} />)}</div>;
 }
+
+/** A new figure the site builds (not one of the code bank's): `/api/.../viz/<name>?params`, redrawn when params change. */
+export function VizCard({ url, params = {}, title, caption, controls, wait, name }: {
+  url: string; params?: Record<string, string>; title: string; caption?: string; controls?: ReactNode; wait?: string; name: string;
+}) {
+  const [spec, setSpec] = useState<ChartSpec | null | undefined>(undefined);
+  const [reason, setReason] = useState("");
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
+  const ready = !wait;
+  useEffect(() => {
+    if (!ready) { setSpec(null); return; }
+    let live = true;
+    setSpec(undefined);
+    fetch(url + (q ? `?${q}` : "")).then((r) => r.json()).then((d) => { if (live) { setSpec(d.spec ?? null); setReason(d.reason ?? ""); } })
+      .catch((e) => { if (live) { setSpec(null); setReason(String(e)); } });
+    return () => { live = false; };
+  }, [url, q, ready]);
+  return (
+    <figure className="figure-card interactive">
+      <div className="figure-head"><strong>{title}</strong><span className="spacer" />{controls}</div>
+      {spec ? <Fallback fallback={<p className="muted">This figure could not be drawn.</p>}><Chart spec={spec} name={name} source={url} /></Fallback>
+        : spec === undefined ? <div className="figure-placeholder muted small"><span className="spinner" /> Loading…</div>
+        : <p className="muted small" style={{ margin: "8px 0" }}>{wait || reason}</p>}
+      {caption && <figcaption>{caption}</figcaption>}
+    </figure>
+  );
+}
+
+/** A small "type a gene" box for gene figures. */
+export function GeneInput({ value, onChange, placeholder = "Gene, e.g. ISG15" }: { value: string; onChange: (g: string) => void; placeholder?: string }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <form className="gene-input" onSubmit={(e) => { e.preventDefault(); onChange(draft.trim()); }}>
+      <input type="search" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={placeholder} aria-label="Gene" />
+      <button type="submit" className="secondary small-btn" disabled={!draft.trim()}>Show</button>
+    </form>
+  );
+}
