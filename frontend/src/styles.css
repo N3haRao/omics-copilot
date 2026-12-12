@@ -383,3 +383,11 @@ body.copilot-open .page { max-width: min(1120px, calc(100vw - var(--dock-w) - 40
 .copilot-embed { padding: 12px; }
 .setup-layout.single { grid-template-columns: minmax(0, 1fr); }
 .setup-layout.single .setup-card { position: static; }
+/* new figures */
+.gradient-key { display: inline-flex; align-items: center; gap: 6px; }
+.gradient-bar { display: inline-block; width: 90px; height: 10px; border-radius: 5px; border: 1px solid var(--border); }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.chart-grid-item { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; }
+.gene-input { display: inline-flex; gap: 6px; align-items: center; }
+.gene-input input { width: 170px; padding: 4px 10px; font-size: 13px; }
+.figure-cards.one { grid-template-columns: minmax(0, 1fr); }
