@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type DePoints, type DeTable, type Results } from "../api";
 import { useGeneLabels, Volcano } from "./InteractivePlots";
+import { GeneInput, VizCard } from "./FigureCard";
 import { Figures, Notice, PngLinks } from "./common";
 import { fmtInt, fmtNum, fmtP, geneLabel } from "../format";
 
@@ -18,6 +19,8 @@ export default function DeTab({ jobId, r }: { jobId: string; r: Results }) {
   const [points, setPoints] = useState<DePoints | null>(null);
   const labels = useGeneLabels(points);
   useEffect(() => { api.plotDe(jobId).then(setPoints).catch(() => setPoints(null)); }, [jobId]);
+  const [gene, setGene] = useState("");
+  const firstGene = r.summary.top_up?.[0]?.gene_symbol || r.summary.top_up?.[0]?.gene_id || "";
   const indexOf = useMemo(() => new Map((points?.gene_id ?? []).map((g, i) => [g, i])), [points]);
 
   // Searching for genes looks through all genes, not only the significant ones
@@ -56,6 +59,11 @@ export default function DeTab({ jobId, r }: { jobId: string; r: Results }) {
             fileName={`volcano_${p.test_level}_vs_${p.reference_level}`} />
         </section>
       )}
+      <div className="figure-cards one">
+        <VizCard name="gene_counts" url={`/api/runs/${jobId}/viz/gene_counts`} params={{ gene: gene || firstGene }}
+          title={`Gene explorer: ${gene || firstGene || "pick a gene"}`} controls={<GeneInput value={gene || firstGene} onChange={setGene} placeholder="Gene, e.g. FKBP5" />}
+          caption="Normalised counts of one gene in every sample, by group. Type a gene, or click a row in the gene table below." />
+      </div>
       <section className="card">
         <h2>Gene table</h2>
         <p className="muted small">{r.de?.sign_convention}. Fold changes are shrunken estimates ({r.de?.lfc_shrinkage_used}).</p>
@@ -96,7 +104,7 @@ export default function DeTab({ jobId, r }: { jobId: string; r: Results }) {
               <tbody>
                 {data.rows.map((g) => (
                   <tr key={g.gene_id} className={indexOf.has(g.gene_id) ? `clickable${labels.labelled.has(indexOf.get(g.gene_id)!) ? " picked" : ""}` : undefined}
-                    onClick={() => indexOf.has(g.gene_id) && labels.toggle(indexOf.get(g.gene_id)!)}
+                    onClick={() => { if (indexOf.has(g.gene_id)) labels.toggle(indexOf.get(g.gene_id)!); setGene(g.gene_symbol || g.gene_id); }}
                     title={indexOf.has(g.gene_id) ? "Click to label this gene on the volcano plot" : undefined}>
                     <td title={g.gene_id}>{geneLabel(g)}</td>
                     <td className="muted" style={{ maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }} title={g.gene_name}>{g.gene_name || "–"}</td>
