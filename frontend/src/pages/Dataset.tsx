@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, type CheckResult, type Settings, type SetupChatItem, type SetupChatState, type Upload } from "../api";
-import { CheckList, type Explanations, Notice, SourceTag, Stepper } from "../components/common";
+import { useCopilot, type DockMessage } from "../components/Copilot";
+import type { ChatModelId } from "../api";
+
+const savedModel = (): ChatModelId => { try { return (localStorage.getItem("copilot.model") as ChatModelId) || "ollama"; } catch { return "ollama"; } };
+import { CheckList, type Explanations, Notice, Stepper } from "../components/common";
 
 type ParamSpec = { type: string; values?: string[]; default: unknown; description?: string };
 
@@ -56,11 +60,9 @@ export default function Dataset() {
   const [params, setParams] = useState<Record<string, ParamSpec>>({});
   const [busy, setBusy] = useState<"check" | "run" | null>(null);
   const [thinking, setThinking] = useState(false);
-  const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [explain, setExplain] = useState<Explanations>({});
   const started = useRef(false);
-  const bottom = useRef<HTMLDivElement>(null);
 
   const runCheck = useCallback(async (s: Settings) => {
     if (!s.condition || !s.reference_level || !s.test_level) return null;
@@ -85,12 +87,12 @@ export default function Dataset() {
     }
   }, [uploadId]);
 
-  const send = useCallback(async (text: string, current?: Settings) => {
+  const send = useCallback(async (text: string, current?: Settings, model?: ChatModelId) => {
     setThinking(true);
     setError(null);
     setChat((c) => c && { ...c, transcript: [...c.transcript, { role: "user", text: text || "(no description given)" }] });
     try {
-      const st = await api.sendSetupChat(uploadId, text, current);
+      const st = await api.sendSetupChat(uploadId, text, current, model ?? savedModel());
       setChat(st);
       setSettings(st.setup);
       runCheck(st.setup);
@@ -117,7 +119,6 @@ export default function Dataset() {
       .catch((e) => setError((e as Error).message));
   }, [uploadId, runCheck, send, firstMessage]);
 
-  useEffect(() => { bottom.current?.scrollIntoView({ block: "nearest" }); }, [chat?.transcript.length, thinking]);
 
   const lastSetup = useMemo(() => {
     const answers = (chat?.transcript ?? []).filter((t) => t.role === "assistant" && t.setup);
@@ -136,6 +137,18 @@ export default function Dataset() {
   );
   const sampleIds = upload ? upload.metadata_preview.rows.map((r) => r[0]) : [];
   const stale = check !== null && checkedFor !== JSON.stringify(settings);
+
+  // the setup assistant lives in the chat panel on the right
+  useCopilot(chat ? {
+    key: `setup:${uploadId}`, title: "Setup assistant: setting up your analysis",
+    examples: EXAMPLE_PROMPTS.slice(0, 3),
+    messages: chat.transcript.map((t): DockMessage => t.role === "user" ? { role: "user", text: t.text }
+      : { role: "assistant", text: t.text, model: chat.source === "model" ? chat.model : "built-in rules", extra: <SetupDetails item={t} /> }),
+    busy: thinking, busyText: "The assistant is reading your sample table… (up to a minute the first time)",
+    send: (text, model) => send(text, edited ? settings ?? undefined : undefined, model),
+    reset: async () => { const st = await api.resetSetupChat(uploadId); setChat(st); setSettings(st.setup); },
+    footnote: "The assistant can only change the code bank's settings. The methods (DESeq2, fgsea) are fixed. Nothing runs until you approve.",
+  } : null);
 
   if (error && !upload) return <Notice kind="fail">{error}</Notice>;
   if (!upload || !settings || !chat) return <p><span className="spinner" /> Loading your files…</p>;
@@ -158,17 +171,6 @@ export default function Dataset() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }
-
-  function sendInput() {
-    const text = input.trim();
-    if (!text || thinking) return;
-    setInput("");
-    send(text, edited ? settings! : undefined);
-  }
-
-  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendInput(); }
   }
 
   async function approveAndRun() {
@@ -212,38 +214,10 @@ export default function Dataset() {
       </p>
       {error && <Notice kind="fail">{error}</Notice>}
 
-      <div className="setup-layout">
-        <section className="card chat setup-chat">
-          <div className="row">
-            <h2 style={{ margin: 0 }}>Setup assistant</h2>
-            <SourceTag source={chat.source} model={chat.model} />
-            <span className="spacer" />
-            <button className="link small" disabled={thinking} onClick={async () => {
-              const st = await api.resetSetupChat(uploadId);
-              setChat(st); setSettings(st.setup);
-            }}>Start over</button>
-          </div>
-          <div className="chat-log">
-            {chat.transcript.map((t, i) => <SetupMessage key={i} item={t} />)}
-            {thinking && <p className="muted small"><span className="spinner" /> The assistant is reading your sample table… (up to a minute the first time)</p>}
-            <div ref={bottom} />
-          </div>
-          {chat.transcript.length > 0 && chat.transcript.length < 3 && !thinking && (
-            <div className="suggestions">
-              {EXAMPLE_PROMPTS.map((s) => <button key={s} className="secondary small" onClick={() => setInput(s)}>{s}</button>)}
-            </div>
-          )}
-          <div className="chat-input">
-            <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} rows={2} disabled={thinking}
-              placeholder="Ask for changes: covariates, groups, cutoffs, samples to leave out, plot colours or shapes… (Enter to send)"
-              aria-label="Message to the setup assistant" />
-            <button onClick={sendInput} disabled={thinking || !input.trim()}>Send</button>
-          </div>
-          <p className="muted small" style={{ marginBottom: 0 }}>
-            The assistant can only change the code bank's settings. The methods (DESeq2, fgsea) are fixed.
-          </p>
-        </section>
-
+      <Notice kind="info">The <strong>setup assistant</strong> is in the chat on the right: it proposed this setup from your
+        description. Ask it for changes in plain words (for example "also account for sex"), or edit the setup below, then
+        approve.</Notice>
+      <div className="setup-layout single">
         <section className="card setup-card">
           <h2>Proposed setup</h2>
           <dl className="setup-summary">
@@ -553,21 +527,19 @@ export default function Dataset() {
   );
 }
 
-function SetupMessage({ item }: { item: SetupChatItem }) {
-  if (item.role === "user") return <div className="msg user">{item.text}</div>;
+function SetupDetails({ item }: { item: SetupChatItem }) {
   return (
-    <div className="msg assistant">
-      <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{item.text}</p>
+    <>
       {item.questions && item.questions.length > 0 && (
-        <ul className="small">{item.questions.map((q) => <li key={q}><strong>Please check:</strong> {q}</li>)}</ul>
+        <ul className="small" style={{ margin: "6px 0 0", paddingLeft: 18 }}>{item.questions.map((q) => <li key={q}><strong>Please check:</strong> {q}</li>)}</ul>
       )}
       {item.changes && item.changes.length > 0 && (
         <div className="change-chips">{item.changes.map((c) => <span key={c} className="chip">{c}</span>)}</div>
       )}
       {item.guardrail && item.guardrail.length > 0 && (
-        <p className="muted small">⛔ Kept the code bank's methods: {item.guardrail.map((g) => g.matched).join(", ")} is not available.</p>
+        <p className="muted small" style={{ margin: "6px 0 0" }}>⛔ Kept the code bank's methods: {item.guardrail.map((g) => g.matched).join(", ")} is not available.</p>
       )}
-      {item.fallback_reason && <p className="muted small">Assistant not used: {item.fallback_reason}</p>}
-    </div>
+      {item.fallback_reason && <p className="muted small" style={{ margin: "6px 0 0" }}>Assistant not used: {item.fallback_reason}</p>}
+    </>
   );
 }
