@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
-from . import code_bundle, codebank, comparisons, extras, fastq, figspecs, geo, igv, plots, report, results, secrets_store, server_files, singlecell, uploads
+from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, plots, report, results, secrets_store, server_files, singlecell, uploads
 from .config import settings
 from .jobs import jobs
 from .chat import model as chat_model
@@ -204,15 +204,17 @@ def agent_explain_check(upload_id: str) -> dict:
 
 
 # ---- Setup chat (open-weight model) -------------------------------------------------------------
-def _setup_chat(upload_id: str) -> SetupChat:
+def _setup_chat(upload_id: str, model: str | None = None) -> SetupChat:
     try:
-        return SetupChat(uploads.upload_dir(upload_id), uploads.record(upload_id))
+        return SetupChat(uploads.upload_dir(upload_id), uploads.record(upload_id),
+                         llm=copilot.llm_for(model) if model == "claude" else None)
     except KeyError:
         _not_found("Upload")
 
 
 class SetupMessage(BaseModel):
     text: str = Field(default="", max_length=8000)
+    model: str | None = None  # "ollama" (default) or "claude", from the chat panel
     current: dict | None = None  # the setup card as the user left it
 
 
@@ -224,7 +226,7 @@ def get_setup_chat(upload_id: str) -> dict:
 @app.post("/api/uploads/{upload_id}/setup-chat")
 def send_setup_chat(upload_id: str, body: SetupMessage) -> dict:
     """The user's message; returns the conversation with the assistant's reply and the new setup."""
-    return _setup_chat(upload_id).send(body.text, body.current)
+    return _setup_chat(upload_id, body.model).send(body.text, body.current)
 
 
 @app.delete("/api/uploads/{upload_id}/setup-chat")
@@ -970,6 +972,8 @@ def data_types() -> list[dict]:
          "why": sc["why"], "runs": len(singlecell.sc_jobs.all())},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
+        {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
+         "description": "Chromatin accessibility: alignment, peaks, differential accessibility, motifs. Comes with its own code bank."},
     ]
 
 
@@ -1002,11 +1006,13 @@ class ScAssist(BaseModel):
     samples: list[dict]
     messages: list[dict] = []
     current: dict = {}
+    model: str | None = None
 
 
 @app.post("/api/sc/assist")
 def sc_assist(body: ScAssist) -> dict:
-    return singlecell.assist(body.samples, body.messages, body.current)
+    return singlecell.assist(body.samples, body.messages, body.current,
+                             llm=copilot.llm_for(body.model) if body.model == "claude" else None)
 
 
 @app.post("/api/sc/check")
@@ -1076,6 +1082,7 @@ def sc_object(jid: str):
 
 class ScQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
 
 
 @app.get("/api/sc/jobs/{jid}/chat")
@@ -1083,9 +1090,57 @@ def sc_chat_get(jid: str) -> dict:
     return {"transcript": _sc(singlecell.transcript, jid)}
 
 
+@app.delete("/api/sc/jobs/{jid}/chat")
+def sc_chat_reset(jid: str) -> dict:
+    p = _sc(singlecell._job_dir, jid) / "chat.json"
+    p.unlink(missing_ok=True)
+    return {"transcript": []}
+
+
 @app.post("/api/sc/jobs/{jid}/chat")
 def sc_chat(jid: str, body: ScQuestion) -> dict:
-    return _sc(singlecell.chat, jid, body.question)
+    return _sc(singlecell.chat, jid, body.question, copilot.llm_for(body.model) if body.model == "claude" else None)
+
+
+# ---- Chat panel (docked on every page) --------------------------------------------------------------
+@app.get("/api/copilot/status")
+def copilot_status() -> dict:
+    return copilot.status()
+
+
+class GuideMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    page: str = Field(default="/", max_length=300)
+    history: list[dict] = []
+    model: str | None = None
+
+
+@app.post("/api/copilot/guide")
+def copilot_guide(body: GuideMessage) -> dict:
+    return copilot.guide(body.message, body.history[-8:], body.page, body.model)
+
+
+class RunQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+
+
+@app.get("/api/runs/{job_id}/copilot")
+def run_copilot_get(job_id: str) -> dict:
+    _run_dir_or_404(job_id)
+    return {"transcript": copilot.bulk_transcript(job_id)}
+
+
+@app.post("/api/runs/{job_id}/copilot")
+def run_copilot(job_id: str, body: RunQuestion) -> dict:
+    _run_dir_or_404(job_id)
+    return copilot.bulk_chat(job_id, body.question.strip(), body.model)
+
+
+@app.delete("/api/runs/{job_id}/copilot")
+def run_copilot_reset(job_id: str) -> dict:
+    _run_dir_or_404(job_id)
+    return copilot.reset_bulk(job_id)
 
 
 # ---- Frontend (built React app) ---------------------------------------------------------------
