@@ -60,7 +60,7 @@ export function Volcano({ data, testLevel, refLevel, labels, height = 460, fileN
     const groups: ScatterGroup[] = [
       { name: `higher in ${testLevel}`, color: css("--up", "#d55e00"), count: up },
       { name: `lower in ${testLevel}`, color: css("--down", "#0072b2"), count: down },
-      { name: "not significant", color: "#9aa5b4", count: n - up - down },
+      { name: "not significant", color: css("--chart-ns", "#9aa5b4"), count: n - up - down },
     ];
     let capped = 0, noPadj = 0;
     if (mode === "ma") {
