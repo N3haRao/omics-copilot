@@ -20,6 +20,7 @@ import argparse
 import getpass
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -346,8 +347,21 @@ def approve(p: Paths, tag: str, user: str | None = None, override: str | None = 
     return entry
 
 
+def _carry_examples(old: Path, new: Path) -> None:
+    """Example datasets are made once per server (scripts/make_example_data.R) and are not in git: a new release's
+    checkout has none, so they come along from the release the site used before."""
+    src, dst = old / "data" / "example", new / "data" / "example"
+    if not src.is_dir():
+        return
+    for d in src.iterdir():
+        if d.is_dir() and not (dst / d.name).exists():
+            shutil.copytree(d, dst / d.name)
+
+
 def _point_live(p: Paths, tag: str) -> None:
     target = _checkout_release(p, tag)
+    if p.live_link.exists():
+        _carry_examples(p.live_link.resolve(), target)
     tmp = p.home / ".codebank-live.tmp"
     tmp.unlink(missing_ok=True)
     tmp.symlink_to(target)
