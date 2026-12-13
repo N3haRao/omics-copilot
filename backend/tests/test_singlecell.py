@@ -140,7 +140,7 @@ def test_assistant_proposal_is_checked(env):
     llm = ScriptedLLM([{"reply": "Paired PBMC samples; Monaco reference.", "groups": GROUPS, "donors": DONORS,
                         "reference_level": "ctrl", "test_level": "stim", "organism": "human", "annotation_reference": "monaco_immune",
                         "settings": {"cluster_resolution": 0.8, "exclude_samples": ["d1_ctrl"]}}])
-    a = sc.assist(samples, [{"role": "user", "text": "PBMCs from 2 donors, ctrl vs IFN"}], llm=llm)
+    a = sc.assist(samples, [{"role": "user", "text": "PBMCs from 2 donors, ctrl vs IFN; cluster resolution 0.8"}], llm=llm)
     assert a["groups"] == GROUPS and a["donors"] == DONORS and a["annotation_reference"] == "monaco_immune"
     assert a["settings"] == {"cluster_resolution": 0.8} and "exclude_samples" in a["notes"][0]       # cannot leave samples out
     assert "d1_ctrl" in llm.calls[0]["user"] and "IFN" in llm.calls[0]["user"]
@@ -308,3 +308,22 @@ def test_a_wrong_ranking_claim_is_labelled(env):
     assert t[-1]["role"] == "assistant"                                               # right: no label
     assert sc.ranking_problems("CD4+ T cells do not respond most.", list(json.loads(
         (rd / "SC09_pseudobulk_de" / "pseudobulk_summary.json").read_text())["cell_types"].items())) == []
+
+
+def test_assistant_fills_donors_from_names_and_changes_only_asked_settings():
+    names = [f"donor{d}_{g}" for d in (101, 1015, 1016) for g in ("ctrl", "stim")]
+    every = {"cluster_resolution": 0.5, "padj_cutoff": 0.05, "log2fc_cutoff": 1, "max_mito_pct": 10, "annotation_label": "main",
+             "doublet_method": "scdblfinder", "normalisation": "lognormalize"}
+    answer = lambda: ScriptedLLM([{"reply": "Paired design.", "groups": {n: n.split("_")[1] for n in names}, "donors": {},  # noqa: E731
+                                   "reference_level": "ctrl", "test_level": "stim", "annotation_reference": "monaco", "settings": dict(every)}])
+    samples = [{"sample": n} for n in names]
+    r = sc.assist(samples, [{"role": "user", "text": "PBMCs before and after interferon"}], {}, llm=answer())
+    assert r["donors"] == {n: n.split("_")[0] for n in names}                       # paired by donor, from the names
+    assert r["settings"] == {}                                                       # defaults are not changes; mito was not asked for
+    assert any("not asked for" in n for n in r["notes"]) and any("paired design" in n for n in r["notes"])
+    r = sc.assist(samples, [{"role": "user", "text": "Use a mitochondrial limit of 10%."}], {"settings": {"padj_cutoff": 0.05}}, llm=answer())
+    assert r["settings"] == {"max_mito_pct": 10.0}                                   # asked for; the stale default is dropped
+    unpaired = [f"mouse{i}_{g}" for i, g in enumerate(["ko", "ko", "wt", "wt"])]
+    llm = ScriptedLLM([{"reply": "", "groups": {n: n.split("_")[1] for n in unpaired}, "donors": {}, "reference_level": "wt",
+                        "test_level": "ko", "annotation_reference": "auto", "settings": {}}])
+    assert sc.assist([{"sample": n} for n in unpaired], [{"role": "user", "text": "KO vs WT"}], {}, llm=llm)["donors"] == {}   # no pairs: none
