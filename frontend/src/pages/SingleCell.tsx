@@ -109,7 +109,7 @@ export default function SingleCell() {
   // the setup assistant lives in the chat panel on the right, once there are samples to set up
   useCopilot(samples.length ? {
     key: "sc-setup", title: "Setup assistant: setting up your single-cell analysis",
-    examples: ["PBMCs from 4 donors, each before and after interferon-beta. Which cell types respond?",
+    examples: ["PBMCs from 8 donors, each before and after interferon-beta. Which cell types respond?",
       "The samples ending in _ctrl are the controls; the donor is the first part of the name.",
       "Mouse spleen, knockout vs wild type, one mouse per sample."],
     messages: messages.map((m): DockMessage => m.role === "user" ? { role: "user", text: m.text } : {
@@ -180,7 +180,7 @@ export default function SingleCell() {
           <>
             <p style={{ marginTop: 0 }}>Tell the <strong>setup assistant</strong> in the chat on the right about your experiment, in your own words.
               It fills in the groups, donors and cell-type reference in step 3 for you to check.</p>
-            {messages.length === 0 && <button type="button" onClick={() => openChat("PBMCs from 4 donors, each before and after interferon-beta. Which cell types respond?")}>✦ Describe it in the chat</button>}
+            {messages.length === 0 && <button type="button" onClick={() => openChat("PBMCs from 8 donors, each before and after interferon-beta. Which cell types respond?")}>✦ Describe it in the chat</button>}
             {messages.length > 0 && <p className="muted small" style={{ marginBottom: 0 }}>{messages.filter((m) => m.role === "user").length} message(s) in the chat so far. Ask it for changes there, or edit step 3 directly.</p>}
           </>
         ) : <p className="muted" style={{ margin: 0 }}>Choose your data first (step 1): the assistant needs the sample names.</p>}
