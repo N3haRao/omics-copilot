@@ -124,6 +124,10 @@ On approval:
 
 Runs started before the restart keep the code bank they started with. Every run records the exact code bank commit.
 
+**Example datasets.** `data/example/` (airway, pasilla, gse60450) is made once per server with
+`Rscript scripts/make_example_data.R` and is not in git, so a new release's checkout has none. `ops/release approve`
+(and `rollback`) copies any example dataset the new release lacks from the release the site used before.
+
 ## Undo, status
 
 ```bash
