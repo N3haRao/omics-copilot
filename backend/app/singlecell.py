@@ -404,13 +404,62 @@ def assist(samples: list[dict], messages: list[dict], current: dict | None = Non
     if donors and len(donors) != len(names):
         notes.append("Donors were given for some samples only; they were left out.")
         donors = {}
+    if not donors and not (current.get("donors") or {}):
+        # the model often leaves donors out; when the names pair every sample with the same donor in both groups, use that
+        r = _rules(names, known)
+        rd = r.get("donors") or {}
+        if len(rd) == len(names) and _paired(rd, groups):
+            donors = rd
+            notes.append("Donors read from the sample names (each donor is in both groups): a paired design. Clear the donor column for an unpaired one.")
+    elif not donors:
+        donors = dict(current.get("donors") or {})
     ann = a.get("annotation_reference") if a.get("annotation_reference") in REFERENCES else "auto"
     sets, dropped = clean_settings(a.get("settings") or {})
+    defaults = _setting_defaults()
+    same = lambda k, v: k in defaults and (str(v) == str(defaults[k]) or (isinstance(v, float) and _num_eq(v, defaults[k])))  # noqa: E731
+    sets = {k: v for k, v in sets.items() if not same(k, v)}                       # the default is not a change
+    asked = " ".join(str(m.get("text") or "") for m in messages if m.get("role") == "user").lower()
+    unasked = [k for k in sets if not re.search(SETTING_WORDS[k], asked)]
+    if unasked:                                                                    # only what the researcher asked for
+        notes.append("Left at the default (not asked for): " + ", ".join(unasked) + ".")
+        sets = {k: v for k, v in sets.items() if k not in unasked}
     if dropped:
         notes.append("Not changed (not a setting the assistant may change, or out of range): " + ", ".join(dropped) + ".")
     return {"reply": str(a.get("reply") or "").strip(), "groups": groups, "donors": donors, "reference_level": ref, "test_level": test,
-            "annotation_reference": ann, "settings": {**(current.get("settings") or {}), **sets},
+            "annotation_reference": ann, "settings": {k: v for k, v in {**(current.get("settings") or {}), **sets}.items() if not same(k, v)},
             "organism": a.get("organism") if a.get("organism") in ("human", "mouse") else None, "origin": origin, "notes": notes}
+
+
+SETTING_WORDS = {"cluster_resolution": r"resolution|cluster", "padj_cutoff": r"p[- ]?val|padj|fdr|cutoff|cut-off|threshold|stricter|looser",
+                 "log2fc_cutoff": r"fold|log2|lfc|cutoff|cut-off|threshold|stricter|looser", "max_mito_pct": r"mito",
+                 "annotation_label": r"fine|label|subtype|detail", "doublet_method": r"doublet",
+                 "normalisation": r"normali|sctransform|lognormal"}
+
+
+def _num_eq(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
+def _paired(donors: dict, groups: dict) -> bool:
+    """Every donor appears in more than one group."""
+    by: dict[str, set] = {}
+    for n, d in donors.items():
+        by.setdefault(d, set()).add(groups.get(n))
+    return bool(by) and all(len(g - {""}) >= 2 for g in by.values())
+
+
+def _setting_defaults() -> dict:
+    """The scrna module's defaults for the settings the assistant may change (from the code bank)."""
+    try:
+        import yaml
+        from . import codebank
+        d = yaml.safe_load(codebank.path("scrna", "config", "default_params.yaml").read_text()) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return {k: d[k] for k in SETTINGS if k in d}
 
 
 def clean_settings(s: dict) -> tuple[dict, list[str]]:
