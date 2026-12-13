@@ -281,3 +281,18 @@ def test_codebank_review(home):
     assert "`R/new_helper.R` changed but the CHANGELOG does not mention it." in review
     assert "not verified" in review and f"`{prm}` | {old} | {old + 1}" in review
     assert "Code changed but no test file did." in review
+
+
+def test_example_data_comes_along_to_a_new_release(tmp_path):
+    """data/example/ is made once per server and is not in git: approving a release keeps it."""
+    old, new = tmp_path / "v0.8.0", tmp_path / "v0.9.0"
+    (old / "data" / "example" / "airway").mkdir(parents=True)
+    (old / "data" / "example" / "airway" / "airway_counts.csv").write_text("gene_id,S1\nG1,5\n")
+    (new / "data" / "example" / "pasilla").mkdir(parents=True)                # already made for the new release
+    (new / "data" / "example" / "pasilla" / "x.csv").write_text("new")
+    (old / "data" / "example" / "pasilla").mkdir()
+    (old / "data" / "example" / "pasilla" / "x.csv").write_text("old")
+    cli._carry_examples(old, new)
+    assert (new / "data" / "example" / "airway" / "airway_counts.csv").read_text().startswith("gene_id")
+    assert (new / "data" / "example" / "pasilla" / "x.csv").read_text() == "new"    # never overwritten
+    cli._carry_examples(tmp_path / "missing", new)                                     # nothing to carry: no error
