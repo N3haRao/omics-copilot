@@ -6,7 +6,6 @@ import { Notice } from "../components/common";
 // The start page: choose the kind of data. Each kind has its own workspace (start page with the setup assistant,
 // runs, results) built on its own code bank module.
 
-
 export default function OmicsHome() {
   const [types, setTypes] = useState<DataType[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -26,7 +25,6 @@ export default function OmicsHome() {
         {types?.map((t) => {
           const body = (
             <>
-              <div className="type-icon" aria-hidden>{ICONS[t.id] ?? "📊"}</div>
               <h2>{t.title}</h2>
               <p className="muted small">{t.description}</p>
               <div className="type-foot small">
