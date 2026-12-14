@@ -9,6 +9,7 @@ code, version and settings that produced it.
 |---|---|---|
 | **Bulk RNA-seq** | Available | Counts or FASTQ → QC, PCA, DESeq2, pathways, report; splicing (rMATS, SUPPA2, MAJIQ) and isoforms (DEI/DUI) with IGV and sashimi plots; GEO import; cross-study comparison |
 | **Single-cell RNA-seq** | Available | 10x / Seurat / SCE → QC, doublets, Harmony integration, clusters, SingleR cell types, composition, pseudobulk DESeq2 per cell type |
+| **Spatial lipidomics (MALDI-MSI)** | Coming | imzML tissue images: sections, peaks, lipid annotation, spatial regions, group comparison (its own code bank) |
 | **CUT&RUN / CUT&Tag** | Planned | Peaks, differential binding, annotation (its own code bank) |
 | **ATAC-seq** | Planned | Accessibility peaks, differential accessibility, motifs (its own code bank) |
 | More (ChIP-seq, methylation, proteomics, ...) | Ideas | Added the same way: a code bank plus a workspace on the site |
@@ -85,7 +86,7 @@ Settings: `EXECUTOR_LLM` (`ollama` or `none`), `OLLAMA_MODEL` (default `qwen3:8b
 
 ## Kinds of data on the site
 
-The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses.
+The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), and cards for what comes next (spatial lipidomics, CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses.
 
 ## Bulk RNA-seq (`/bulk`)
 
