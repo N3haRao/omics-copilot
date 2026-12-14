@@ -976,6 +976,8 @@ def data_types() -> list[dict]:
         {"id": "scrna", "title": "Single-cell RNA-seq", "status": "ready" if sc["available"] else "not_installed", "path": "/sc",
          "description": "10x count matrices per sample: cell QC, doublets, clusters, cell types, composition and differential expression per cell type.",
          "why": sc["why"], "runs": len(singlecell.sc_jobs.all())},
+        {"id": "msi", "title": "Spatial lipidomics (MALDI-MSI)", "status": "coming", "path": None,
+         "description": "imzML images of tissue sections: tissue and sections, peaks, lipid annotation, spatial regions, group comparison with sections as replicates. Comes with its own code bank."},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
         {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
