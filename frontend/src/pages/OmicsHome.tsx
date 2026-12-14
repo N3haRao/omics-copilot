@@ -6,7 +6,6 @@ import { Notice } from "../components/common";
 // The start page: choose the kind of data. Each kind has its own workspace (start page with the setup assistant,
 // runs, results) built on its own code bank module.
 
-const ICONS: Record<string, string> = { bulk: "🧪", scrna: "🔬", cutrun: "🧬", atac: "🔓" };
 
 export default function OmicsHome() {
   const [types, setTypes] = useState<DataType[] | null>(null);
