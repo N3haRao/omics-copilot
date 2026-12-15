@@ -170,6 +170,7 @@ function Downloads({ jobId, results, report, busy, error, onRewrite }: {
   jobId: string; results: Results; report: ReportStatus | null; busy: boolean; error: string | null; onRewrite: () => void;
 }) {
   const ready = report?.available && !busy;
+  const openChat = useOpenCopilot();
   return (
     <section className="card">
       <div className="row">
@@ -209,7 +210,7 @@ function Downloads({ jobId, results, report, busy, error, onRewrite }: {
         <strong>Code:</strong>
         <a className="button secondary" href={codeZipUrl(jobId)}>All code used (.zip)</a>
         <a className="button secondary" href={codeZipUrl(jobId, true)}>Code + input files (.zip)</a>
-        <Link className="button secondary" to={`/compare?with=${jobId}`}>Compare with another study</Link>
+        <button type="button" className="secondary" onClick={() => openChat("Compare this study with ")}>Compare with another study</button>
         <span className="muted small">
           For a paper's code availability / supplementary material: the code bank at the exact version used, every
           setting, the software versions, a script that reruns the analysis, and any code the chat assistant ran.
