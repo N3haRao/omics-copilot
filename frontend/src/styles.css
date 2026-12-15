@@ -47,7 +47,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
   padding: 12px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
   box-shadow: 0 1px 6px rgba(60, 50, 110, 0.05);
 }
-.brand { font-weight: 700; color: var(--accent); text-decoration: none; font-size: 1.05rem; }
+.brand { font-weight: 700; color: var(--accent); text-decoration: none; font-size: 1.05rem; letter-spacing: 0.01em; }
+.brand-star { color: var(--accent-2, var(--accent)); margin-right: 2px; }
 .topbar nav { display: flex; gap: 16px; }
 .topbar nav a { text-decoration: none; color: var(--muted); }
 .topbar nav a.active { color: var(--text); font-weight: 600; }
@@ -391,3 +392,34 @@ body.copilot-open .page { max-width: min(1120px, calc(100vw - var(--dock-w) - 40
 .gene-input { display: inline-flex; gap: 6px; align-items: center; }
 .gene-input input { width: 170px; padding: 4px 10px; font-size: 13px; }
 .figure-cards.one { grid-template-columns: minmax(0, 1fr); }
+
+/* Spatial lipidomics: section images */
+.msi-grid-wrap { position: relative; }
+.msi-grid { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; }
+.msi-cell { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.msi-cell figcaption { font-size: 0.75rem; font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msi-canvas { image-rendering: pixelated; image-rendering: crisp-edges; border-radius: 6px; cursor: crosshair; display: block; }
+.msi-colorbar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.msi-colorbar .bar { display: inline-block; width: 220px; height: 10px; border-radius: 5px; }
+.msi-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 0.8rem; }
+.msi-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.msi-tip { position: fixed; z-index: 60; pointer-events: none; background: var(--surface, #fff); border: 1px solid var(--border, #ddd);
+  border-radius: 8px; padding: 4px 8px; font-size: 0.78rem; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+.peak-list { max-height: 520px; overflow-y: auto; border: 1px solid var(--border, #e5e5e5); border-radius: 10px; }
+.peak-list button { display: flex; width: 100%; gap: 8px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border, #eee);
+  padding: 7px 10px; border-radius: 0; color: inherit; font-weight: 400; cursor: pointer; }
+.peak-list button.on { background: var(--accent-soft, #efeafd); font-weight: 600; }
+.peak-list button:hover { background: var(--accent-soft, #f4f1fe); }
+.ion-layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .ion-layout { grid-template-columns: 1fr; } }
+.setup-grid input[type="text"], .setup-grid input[type="number"] { max-width: 150px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.chat-hint { background: var(--accent-soft, #f3f0fd); border-radius: 14px; padding: 12px 16px; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.segmented button { background: none; border: 0; border-radius: 0; color: var(--text, inherit); padding: 5px 12px; font-weight: 500; }
+.segmented button.on { background: var(--accent); color: #fff; }
+.figure-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.figure-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.figure-grid .figure-card img { width: 100%; height: 220px; object-fit: contain; background: #fff; border-radius: 8px; }
+.figure-grid figcaption { max-height: 7.5em; overflow: auto; }
+tr.sig td:first-child { font-weight: 600; }
