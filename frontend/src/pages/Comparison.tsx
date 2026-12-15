@@ -35,7 +35,7 @@ export default function Comparison() {
   const done = c.status === "success" || c.status === "success_with_errors";
   return (
     <>
-      <p className="small"><Link to="/compare">← Compare studies</Link></p>
+      <p className="small"><Link to="/runs">← My analyses</Link></p>
       <div className="row"><h1 style={{ margin: 0 }}>{c.title}</h1><Badge status={c.status} /></div>
       <p className="muted small">
         {c.studies.length} studies · significant = padj &lt; {c.settings.padj_cutoff} and |log2FC| &gt; {c.settings.log2fc_cutoff} in
