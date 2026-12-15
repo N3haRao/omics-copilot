@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, msiFileUrl, type MsiFigure, type MsiImages, type MsiIonIndex, type MsiMode, type MsiOverview, type MsiPeak, type ScMessage } from "../api";
 import { useCopilot, useOpenCopilot, type DockMessage } from "../components/Copilot";
-import { VizCard } from "../components/FigureCard";
+import { ExplainButton, VizCard } from "../components/FigureCard";
+import { useExplainFigure } from "../components/Copilot";
 import MsiImageGrid from "../components/MsiImages";
 import { useSort } from "../components/SortTable";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
@@ -214,7 +215,18 @@ function Results({ jobId, m, onIon, control, kase }: { jobId: string; m: MsiMode
   );
 }
 
+// per-section mean intensity of an image (codes 0..254 scaled to max; 255 = no pixel), for the Explain summary
+function sectionMeans(img: MsiImages, max: number | null): { name: string; group?: string; mean: number }[] {
+  return img.sections.map((s) => {
+    const b = atob(s.data);
+    let sum = 0, k = 0;
+    for (let i = 0; i < b.length; i++) { const v = b.charCodeAt(i); if (v !== 255) { sum += v; k++; } }
+    return { name: s.name, group: s.group, mean: k ? (sum / k / 254) * (max ?? 254) : 0 };
+  });
+}
+
 function Ions({ jobId, mode, pick, groupColors }: { jobId: string; mode: string; pick: string | null; groupColors: Record<string, string> }) {
+  const explain = useExplainFigure();
   const [idx, setIdx] = useState<MsiIonIndex | null>(null);
   const [i, setI] = useState<number | null>(null);
   const [img, setImg] = useState<(MsiImages & { label: string; max: number | null }) | null>(null);
@@ -246,7 +258,20 @@ function Ions({ jobId, mode, pick, groupColors }: { jobId: string; mode: string;
       <section className="card" style={{ margin: 0 }}>
         {!img ? <p><span className="spinner" /> Drawing…</p> : (
           <>
-            <h2 style={{ marginTop: 0 }}>{img.label}</h2>
+            <div className="row"><h2 style={{ margin: 0 }}>{img.label}</h2><span className="spacer" />
+              <ExplainButton onClick={() => {
+                const p = idx.peaks.find((x) => x.i === i);
+                const means = sectionMeans(img, img.max);
+                const byGroup: Record<string, number[]> = {};
+                means.forEach((m) => { (byGroup[m.group ?? ""] ??= []).push(m.mean); });
+                explain({ title: `Ion images of ${img.label}`,
+                  caption: "Ion images: the amount of one lipid in every pixel of every section, on one colour scale (bright = more), after normalisation.",
+                  summary: [`Lipid: ${img.label} (m/z ${p?.mz}). Comparison over the whole section: log2 fold change ${fmt(p?.log2fc)}, q (FDR) ${fmt(p?.q, 2)}.`,
+                    `Colour scale: 0 to ${fmt(img.max)} a.u.`,
+                    "Mean intensity per section: " + means.map((m) => `${m.name} (${m.group}): ${fmt(m.mean)}`).join("; ") + ".",
+                    "Group means: " + Object.entries(byGroup).map(([g, v]) => `${g}: ${fmt(v.reduce((a, b) => a + b, 0) / v.length)}`).join("; ") + ".",
+                    "Where it is brightest cannot be read from these numbers; describe the pattern only in general terms (the user sees the images)."].join("\n") });
+              }} /></div>
             <MsiImageGrid images={img} kind="intensity" max={img.max} groupColors={groupColors} cellPx={230} />
             <p className="muted small">One colour scale for all sections, so they can be compared by eye (bright = more). Hover a pixel for its value.
               Sections are ordered by group. Intensities are after normalisation (a.u.).</p>
@@ -257,6 +282,7 @@ function Ions({ jobId, mode, pick, groupColors }: { jobId: string; mode: string;
 }
 
 function Regions({ jobId, m, groupColors }: { jobId: string; m: MsiMode; groupColors: Record<string, string> }) {
+  const explain = useExplainFigure();
   const hasAtlas = m.regions.some((r) => r.kind === "atlas");
   const [kind, setKind] = useState<"territory" | "atlas">(hasAtlas ? "atlas" : "territory");
   const [map, setMap] = useState<(MsiImages & { categories: string[] }) | null>(null);
@@ -268,6 +294,13 @@ function Regions({ jobId, m, groupColors }: { jobId: string; m: MsiMode; groupCo
         <div className="row" style={{ gap: 8 }}>
           <h2 style={{ margin: 0 }}>{kind === "atlas" ? "Allen brain atlas regions" : "Tissue territories"}</h2>
           <span className="spacer" />
+          {map && map.categories.length > 0 && <ExplainButton onClick={() => explain({
+            title: kind === "atlas" ? "Allen brain atlas regions on each section" : "Tissue territories on each section",
+            caption: kind === "atlas" ? "Each section was matched to the Allen mouse brain atlas; its pixels belong to the atlas regions. Groups are compared within each region."
+              : "Territories: parts of the tissue with a similar lipid make-up, found in the control sections and marked in every section.",
+            summary: [`Regions shown: ${map.categories.join(", ")}. Sections: ${map.sections.map((s) => `${s.name} (${s.group})`).join(", ")}.`,
+              kind === "atlas" ? "Atlas match per section (position in mm from bregma, Dice overlap 0-1): " + (m.registration ?? []).map((r) => `${r.sample_id}: ${fmt(Number(r.ap_bregma_mm))} mm, Dice ${fmt(Number(r.dice), 2)}${r.ok === true ? "" : " (not used)"}`).join("; ")
+                : "Territories (pixels; lipids that mark it; balanced between groups): " + (m.territories ?? []).map((t) => `${t.territory}: ${t.n_pixels}; ${t.top_peaks}; ${t.balanced}`).join(" | ")].join("\n") })} />}
           {hasAtlas && <div className="segmented">
             <button type="button" className={kind === "atlas" ? "on" : ""} onClick={() => setKind("atlas")}>Atlas regions</button>
             <button type="button" className={kind === "territory" ? "on" : ""} onClick={() => setKind("territory")}>Territories</button></div>}
@@ -360,12 +393,15 @@ function MsiCopilot({ ov }: { ov: MsiOverview }) {
 }
 
 function FigureGrid({ jobId, figures }: { jobId: string; figures: MsiFigure[] }) {
+  const explain = useExplainFigure();
   return (
     <div className="figure-grid">
       {figures.map((f) => (
         <figure key={f.file} className="figure-card">
           <a href={msiFileUrl(jobId, f.file)} target="_blank" rel="noreferrer"><img src={msiFileUrl(jobId, f.file)} alt={f.legend.slice(0, 120)} loading="lazy" /></a>
           <figcaption className="small">{f.legend}</figcaption>
+          <div><ExplainButton onClick={() => explain({ title: f.file.split("/").pop()!.replace(/\.png$/, "").replace(/_/g, " "),
+            caption: f.legend, summary: `A publication figure; its legend: ${f.legend}` })} /></div>
           <div className="row small" style={{ gap: 10 }}><a href={msiFileUrl(jobId, f.file, true)}>PNG</a><a href={msiFileUrl(jobId, f.pdf, true)}>PDF</a></div>
         </figure>))}
     </div>
