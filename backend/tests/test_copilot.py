@@ -93,3 +93,51 @@ def test_routes(bulk, tmp_path, monkeypatch):
             assert len(c.get("/api/runs/x/copilot").json()["transcript"]) == 2
     finally:
         set_executor_llm(None)
+
+
+def _fake_runs(monkeypatch, n=3):
+    from app import comparisons
+    runs = [{"id": f"r{i}", "status": "success", "run_dir": "/x", "dataset": f"d{i}", "created": "2026-12-15",
+             "settings": {"test_level": f"T{i}", "reference_level": "C"}} for i in range(n)]
+    monkeypatch.setattr(copilot.jobs, "all_jobs", lambda: runs)
+    monkeypatch.setattr(comparisons, "available", lambda: True)
+    monkeypatch.setattr(comparisons, "list_all", lambda: [{"id": "c1", "title": "Old", "status": "success"}])
+    monkeypatch.setattr(comparisons, "default_label", lambda j: f"study {j['id']}")
+    return runs
+
+
+def test_compare_from_chat_offers_a_start_button(monkeypatch):
+    _fake_runs(monkeypatch)
+    llm = ScriptedLLM([{"answer": "I can compare these two.", "intent": "start", "runs": ["r0", "r2", "bogus"]}])
+    r = copilot.compare_offer("compare r0 and r2", [], "/runs", "ollama", llm=llm)
+    assert r["actions"] == [{"label": "Compare study r0 with study r2", "action": "compare:r0,r2"}]
+    assert "bogus" not in llm.calls[0]["schema"]["properties"]["runs"]["items"]["enum"]
+
+
+def test_compare_from_a_run_page_includes_this_study(monkeypatch):
+    _fake_runs(monkeypatch)
+    llm = ScriptedLLM([{"answer": "Comparing this study with r1.", "intent": "start", "runs": ["r1"]}])
+    r = copilot.compare_offer("compare this study with r1", [], "/runs/r0", "ollama", llm=llm)
+    assert r["actions"][0]["action"] == "compare:r0,r1"
+
+
+def test_compare_open_earlier_and_ask(monkeypatch):
+    _fake_runs(monkeypatch)
+    r = copilot.compare_offer("open my comparison", [], "/", "ollama",
+                              llm=ScriptedLLM([{"answer": "Here it is.", "intent": "open", "runs": [], "comparison": "c1"}]))
+    assert r["actions"] == [{"label": "Open the comparison", "action": "open:/compare/c1"}]
+    r = copilot.compare_offer("compare stuff", [], "/", "ollama",
+                              llm=ScriptedLLM([{"answer": "Which ones?", "intent": "start", "runs": ["r0"]}]))
+    assert r["actions"] == [] and r["text"] == "Which ones?"
+
+
+def test_compare_start_route_checks_runs(monkeypatch):
+    from app import comparisons
+    from app.main import app
+    _fake_runs(monkeypatch)
+    started = {}
+    monkeypatch.setattr(comparisons.comparisons, "start", lambda spec, files: started.setdefault("spec", spec) and {"id": "new"})
+    c = TestClient(app)
+    assert c.post("/api/copilot/compare/start", json={"runs": ["r0", "nope"]}).status_code == 422
+    assert c.post("/api/copilot/compare/start", json={"runs": ["r0", "r1"]}).status_code == 200
+    assert [s["job_id"] for s in started["spec"]["studies"]] == ["r0", "r1"]
