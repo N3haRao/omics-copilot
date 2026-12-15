@@ -255,6 +255,11 @@ depends on the page (`frontend/src/components/Copilot.tsx`, `backend/app/copilot
 - a single-cell analysis: the single-cell chat with either model, with its cell-type, ranking and sample guardrails;
 - a spatial lipidomics analysis: the results chat with either model (lipids, regions, classes, normalisation flags);
 - on every page, a request to compare studies starts a comparison (see "Comparing studies");
+- the home page opens with a "What would you like to do?" box: what you type goes to PoleStarAI in the panel, which
+  answers and offers buttons to the right page or example;
+- every interactive figure (and the spatial lipidomics ion images, maps and publication figures) has an **Explain**
+  button: the panel explains the figure in plain words from a summary of what it shows (axes, groups, the labelled
+  points and their numbers; `frontend/src/explain.ts`, `/api/copilot/explain`), using only numbers from that summary;
 - every other page: a site guide that answers questions and offers buttons that open a page or start an example
   (only from a fixed list).
 
