@@ -1,7 +1,7 @@
 # Omics Copilot
 
-**No-code multi-omics analysis for wet-lab biologists.** Choose the kind of data you have, describe your experiment in
-plain words, and AI assistants set up, run and explain a standard analysis using a library of tested code (a
+**No-code multi-omics analysis for wet-lab biologists, driven by chat.** Choose the kind of data you have, describe your
+experiment in plain words to PoleStarAI (the chat on every page), and it sets up, runs and explains a standard analysis using a library of tested code (a
 *code bank*), with a chat for questions, interactive figures, reports and slides. Every result traces back to the exact
 code, version and settings that produced it.
 
@@ -9,7 +9,7 @@ code, version and settings that produced it.
 |---|---|---|
 | **Bulk RNA-seq** | Available | Counts or FASTQ → QC, PCA, DESeq2, pathways, report; splicing (rMATS, SUPPA2, MAJIQ) and isoforms (DEI/DUI) with IGV and sashimi plots; GEO import; cross-study comparison |
 | **Single-cell RNA-seq** | Available | 10x / Seurat / SCE → QC, doublets, Harmony integration, clusters, SingleR cell types, composition, pseudobulk DESeq2 per cell type |
-| **Spatial lipidomics (MALDI-MSI)** | Coming | imzML tissue images: sections, peaks, lipid annotation, spatial regions, group comparison (its own code bank) |
+| **Spatial lipidomics (MALDI-MSI)** | Available | imzML tissue images → sections, peaks, lipid names, tissue territories and (mouse brain) Allen atlas regions, group comparison with sections as replicates, ion images, publication figures ([msi-codebank](https://github.com/N3haRao/msi-codebank)) |
 | **CUT&RUN / CUT&Tag** | Planned | Peaks, differential binding, annotation (its own code bank) |
 | **ATAC-seq** | Planned | Accessibility peaks, differential accessibility, motifs (its own code bank) |
 | More (ChIP-seq, methylation, proteomics, ...) | Ideas | Added the same way: a code bank plus a workspace on the site |
@@ -86,7 +86,7 @@ Settings: `EXECUTOR_LLM` (`ollama` or `none`), `OLLAMA_MODEL` (default `qwen3:8b
 
 ## Kinds of data on the site
 
-The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), and cards for what comes next (spatial lipidomics, CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses.
+The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), **Spatial lipidomics** (`/msi`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses and comparisons.
 
 ## Bulk RNA-seq (`/bulk`)
 
@@ -177,11 +177,16 @@ The start page can import a public dataset straight from GEO: type a GSE accessi
 - Downloads are cached under `data/geo/<GSE>/`. The server needs to reach `ftp.ncbi.nlm.nih.gov` and `www.ncbi.nlm.nih.gov`.
 - Tests: `backend/tests/test_geo.py` (GEO's formats from a mock server; no network needed).
 
-To compare an imported study with your own, run both and use **Compare studies** (below).
+To compare an imported study with your own, run both and ask in the chat (below).
 
-### Compare studies
+### Comparing studies (from the chat)
 
-The **Compare studies** page (also "Compare with another study" on a finished run) asks whether two to eight studies agree. Studies are finished analyses on this site (your own or GEO imports) and, optionally, published DE tables (DESeq2, edgeR or limma column names). It runs the code bank's `compare/` module (v0.5.0 or newer; `backend/app/comparisons.py`, `/api/comparisons`).
+Comparing studies is done by asking PoleStarAI, on any page: "compare my airway study with the GEO one", "do my two
+latest studies agree?", or "compare this study with ..." on a run page ("Compare with another study" opens the chat
+with that sentence). The chat picks the finished analyses you mean (`/api/copilot/compare`, either model) and offers a
+button that starts the comparison (`/api/copilot/compare/start`); it opens when ready, and every comparison is listed
+under **My analyses**. There is no menu tab; the comparison page (`/compare`) is still there for comparing with a
+published table, and the chat links to it when you ask for that. A comparison asks whether two to eight studies agree. Studies are finished analyses on this site (your own or GEO imports) and, optionally, published DE tables (DESeq2, edgeR or limma column names). It runs the code bank's `compare/` module (v0.5.0 or newer; `backend/app/comparisons.py`, `/api/comparisons`).
 
 - Studies are compared by their **results**, never by merging raw counts: each keeps its own normalisation and design.
 - One significance rule for every study (padj and |log2FC| set on the page); "Flip direction" reverses a study that compared the groups the other way round (the module warns when fold changes are negatively correlated).
@@ -207,9 +212,38 @@ Runs the code bank's `scrna` module (code bank v0.8.0+) with its own R: `codeban
 
 Jobs live in `data/scrna/<id>/` (`job.json`, `samples.csv`, `config.yaml`, `console.log`, `runs/<code-bank run folder>/`); uploads in `data/scrna/uploads/`. Code: `backend/app/singlecell.py`, `frontend/src/pages/SingleCell.tsx`, `ScRun.tsx`, `OmicsHome.tsx`; tests: `backend/tests/test_singlecell.py` (`SCRNA_RSCRIPT=...` adds an end-to-end run of the real module).
 
+## Spatial lipidomics (`/msi`)
+
+Runs the [msi code bank](https://github.com/N3haRao/msi-codebank) (MALDI mass spectrometry imaging), a separate
+repository with its own Python: clone it to `$COPILOT_HOME/msi-codebank` (or set `MSI_CODEBANK`) and run its
+`install/install_msi.sh` once per server, which makes `$COPILOT_HOME/envs/msi` (or set `MSI_PYTHON`) and downloads
+the reference data into `$COPILOT_HOME/cache/msi` (LIPID MAPS, SwissLipids, HMDB when allowed, the Allen mouse brain
+atlas). The site never imports the code bank: it writes a sample sheet and a parameter file, runs `scripts/run_msi.py`
+and reads the run folder.
+
+1. **Your images:** a folder on the server with one `.imzML` + `.ibd` pair per slide and ion mode (imaging data is too
+   big for the browser), or **Try the example** (synthetic mouse brain sections cut from the Allen atlas, with planted
+   changes; made once with the code bank's `make_synthetic.py`). The page lists the files with their ion mode and slide
+   (read from the file headers and names; editable). A sample sheet in the folder is used as a starting point.
+2. **Tell PoleStarAI about the experiment** in the chat: which section is which sample and group (sections are counted
+   along the slide, top to bottom), species, tissue and matrix. The setup assistant (`/api/msi/assist`, either model)
+   fills in the sample table; it can only use the slides that exist.
+3. **Check and start:** every cell can be edited; the setup is checked as it changes (paired by slide or not, sections
+   per group, mouse brain → Allen atlas regions, matrix), then one button starts the run.
+4. **Results** (`/msi/<id>`): progress per step in plain words, then tabs: Overview (in short, the labelled sections to
+   check against the slide layout), What changed (interactive volcano and a sortable, searchable table for the whole
+   section, each territory and each atlas region; normalisation-dependent hits flagged), Ion images (a viewer for the
+   top lipids in every section on one colour scale, hover for values), Regions (territory and atlas maps, registration
+   quality), Lipid classes (class changes, a region heatmap, a section PCA), Figures & downloads (the code bank's
+   publication figures as PNG and PDF with legends, Excel workbook, CSVs, methods text, everything as .zip).
+
+Jobs live in `data/msi/jobs/<id>/` (`job.json`, `sample_sheet.csv`, `params.yaml`, `console.log`, `runs/<run folder>/`).
+Code: `backend/app/msi.py`, `frontend/src/pages/Msi.tsx`, `MsiRun.tsx`, `components/MsiImages.tsx`; tests:
+`backend/tests/test_msi.py` (with `MSI_CODEBANK` and `MSI_PYTHON` set it adds a real run read back through every endpoint).
+
 ## Shared by every kind of data
 
-### The chat panel (Copilot)
+### The chat panel (PoleStarAI)
 
 A chat docked on the right of every page (a bottom sheet on phones; » hides it). A dropdown at its top chooses the
 model: **Ollama** (the open-weight model on this computer; nothing leaves it) or **Claude** (Anthropic API; needs the
@@ -219,6 +253,8 @@ depends on the page (`frontend/src/components/Copilot.tsx`, `backend/app/copilot
 - a bulk analysis: Claude's analysis agent (plots, tables, slides, reruns), or the open-weight model answering from the
   run's result files (`/api/runs/<id>/copilot`), with the code bank's sample checks as the only source of sample findings;
 - a single-cell analysis: the single-cell chat with either model, with its cell-type, ranking and sample guardrails;
+- a spatial lipidomics analysis: the results chat with either model (lipids, regions, classes, normalisation flags);
+- on every page, a request to compare studies starts a comparison (see "Comparing studies");
 - every other page: a site guide that answers questions and offers buttons that open a page or start an example
   (only from a fixed list).
 
