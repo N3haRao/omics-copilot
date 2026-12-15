@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, type ChatModelId, type CopilotAction, type CopilotStatus } from "../api";
 
-// The chat panel docked on the right of every page ("Copilot"). Each page can plug in its own assistant (the setup
+// The chat panel docked on the right of every page ("PoleStarAI"). Each page can plug in its own assistant (the setup
 // assistant on setup pages, the results chat on an analysis's page) with `useCopilot`; every other page gets the site
 // guide, which answers questions about the site and offers buttons that open the right page or example.
 // The user picks the model at the top: the open-weight model on this computer (Ollama) or Claude.
@@ -44,23 +44,27 @@ export function useCopilot(adapter: CopilotAdapter | null) {
 export function useOpenCopilot() { return useContext(RegistryCtx).open; }
 
 const LS = { model: "copilot.model", open: "copilot.open", guide: "copilot.guide" };
+// "compare this study with the airway one", "do my two studies agree?"
+const COMPARE_RE = /\b(compar(e|es|ed|ing|ison)|agree|overlap)\b/i;
+const STUDY_RE = /\b(stud(y|ies)|analys[ie]s|runs?|datasets?|experiments?|this one|with|and)\b/i;
 const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } },
 };
 
 const GUIDE_EXAMPLES: Record<string, string[]> = {
-  "/": ["Which kind of data should I choose?", "What can this site do with my RNA-seq data?", "Show me an example analysis"],
+  "/": ["Which kind of data should I choose?", "Show me an example analysis", "Do my two latest studies agree?"],
   "/bulk": ["What files do I need?", "Try the airway example for me", "Can I start from FASTQ files?"],
   "/sc": ["What do I need to analyse my 10x data?", "How are cell types decided?", "Open my single-cell analyses"],
-  "/runs": ["Open my latest analysis", "How do I compare two studies?"],
+  "/runs": ["Open my latest analysis", "Compare my two latest bulk analyses", "What does each analysis show?"],
   "/compare": ["How does comparing studies work?", "Can I compare with a published table?"],
   "/settings": ["How do I get a Claude API key?", "Which assistant should I use?"],
 };
 
 export function CopilotProvider({ children }: { children: ReactNode }) {
   const [adapter, setAdapter] = useState<CopilotAdapter | null>(null);
-  const [open, setOpen] = useState(() => ls.get(LS.open) !== "0");
+  // open by default on wide screens; on phones (where it is a sheet over the page) it starts closed
+  const [open, setOpen] = useState(() => { const v = ls.get(LS.open); return v === null ? window.innerWidth > 700 : v !== "0"; });
   const [prefill, setPrefill] = useState<string | null>(null);
   const registry = useMemo<Registry>(() => ({
     register: (a) => setAdapter(a),
@@ -170,6 +174,10 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
   const [model, setModelState] = useState<ChatModelId>(() => (ls.get(LS.model) as ChatModelId) || "ollama");
   const [draft, setDraft] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
+  // Comparing studies works from the chat on every page: those messages are kept here, next to the page's own chat
+  const [side, setSide] = useState<Record<string, DockMessage[]>>({});
+  const [sideBusy, setSideBusy] = useState(false);
+  const loc = useLocation();
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -193,14 +201,38 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
 
   const send = (text?: string) => {
     const t = (text ?? draft).trim();
-    if (!t || a.busy || a.disabled) return;
+    if (!t || a.busy || sideBusy || a.disabled) return;
     setDraft("");
+    if (COMPARE_RE.test(t) && STUDY_RE.test(t)) { compare(t); return; }
     a.send(t, model);
   };
+  async function compare(t: string) {
+    const key = a.key;
+    const before = side[key] ?? [];
+    const next: DockMessage[] = [...before, { role: "user", text: t }];
+    setSide((s) => ({ ...s, [key]: next })); setSideBusy(true);
+    try {
+      const hist = [...a.messages, ...before].slice(-6).map((m) => ({ role: m.role, text: m.text }));
+      const r = await api.copilot.compare(t, loc.pathname, hist, model);
+      setSide((s) => ({ ...s, [key]: [...next, { role: "assistant", text: r.text, actions: r.actions, model: r.model }] }));
+    } catch (e) {
+      setSide((s) => ({ ...s, [key]: [...next, { role: "error", text: (e as Error).message }] }));
+    } finally { setSideBusy(false); }
+  }
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
 
   async function doAction(x: CopilotAction) {
     if (x.action.startsWith("open:")) { navigate(x.action.slice(5)); return; }
+    if (x.action.startsWith("compare:")) {
+      setActionBusy(true);
+      try {
+        const c = await api.copilot.compareStart(x.action.slice(8).split(","));
+        navigate(`/compare/${c.id}`);
+      } catch (e) {
+        setSide((s) => ({ ...s, [a.key]: [...(s[a.key] ?? []), { role: "error", text: (e as Error).message }] }));
+      } finally { setActionBusy(false); }
+      return;
+    }
     if (x.action.startsWith("example:")) {
       setActionBusy(true);
       try {
@@ -213,16 +245,17 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
   if (!open) {
     return (
       <button type="button" className="copilot-tab" onClick={() => setOpen(true)} aria-label="Open the chat">
-        <span aria-hidden>✦</span> Ask Copilot
+        <span aria-hidden>✦</span> Ask PoleStarAI
       </button>
     );
   }
   const custom = a.render?.(model);
-  const fresh = a.messages.filter((m) => m.role === "user").length === 0;
+  const extra = side[a.key] ?? [];
+  const fresh = a.messages.filter((m) => m.role === "user").length === 0 && extra.length === 0;
   return (
-    <aside className="copilot" aria-label="Chat with Copilot">
+    <aside className="copilot" aria-label="Chat with PoleStarAI">
       <header className="copilot-head">
-        <span className="copilot-brand"><span aria-hidden>✦</span> Copilot</span>
+        <span className="copilot-brand"><span aria-hidden>✦</span> PoleStarAI</span>
         <ModelPicker model={model} setModel={setModel} status={status} />
         <span className="spacer" />
         {a.reset && !custom && <button type="button" className="icon-btn" title="New conversation" onClick={a.reset} disabled={a.busy}>↺</button>}
@@ -242,14 +275,16 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
               </div>
             )}
             {a.messages.map((m, i) => <Bubble key={i} m={m} onAction={doAction} busy={actionBusy} />)}
+            {extra.map((m, i) => <Bubble key={`side${i}`} m={m} onAction={doAction} busy={actionBusy} />)}
             {a.busy && <div className="bubble assistant muted"><span className="spinner" /> {a.busyText ?? "Reading the results…"}</div>}
+            {sideBusy && <div className="bubble assistant muted"><span className="spinner" /> Looking at your analyses…</div>}
             <div ref={bottom} />
           </div>
           {a.disabled && <p className="copilot-disabled small">{a.disabled}</p>}
           <div className="copilot-input">
             <textarea ref={box} rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
               placeholder={a.disabled ? "" : "Ask a question… (Enter to send)"} disabled={!!a.disabled} aria-label="Message" />
-            <button type="button" onClick={() => send()} disabled={!draft.trim() || a.busy || !!a.disabled} aria-label="Send">➤</button>
+            <button type="button" onClick={() => send()} disabled={!draft.trim() || a.busy || sideBusy || !!a.disabled} aria-label="Send">➤</button>
           </div>
           <p className="copilot-foot muted">{a.footnote ?? (model === "claude"
             ? "Claude (Anthropic API). Answers come from this site's results; check important numbers in the tabs."
