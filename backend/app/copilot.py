@@ -1,4 +1,4 @@
-"""The chat panel docked on every page ("Copilot").
+"""The chat panel docked on every page ("PoleStarAI").
 
 The panel talks to whichever assistant fits the page: the setup assistants on setup pages, the results chats on an
 analysis's page, and on every other page the site guide here, which explains the site and offers buttons that open
@@ -51,25 +51,31 @@ def status() -> dict:
 
 
 # ---- The site guide ------------------------------------------------------------------------------------------
-GUIDE_PROMPT = """You are the guide of Omics Copilot, a website where biologists with no coding experience analyse sequencing
-data. The analyses themselves are the lab's tested code bank; assistants set them up and explain them, they never change
-the methods. Answer in plain, friendly language, in 1-4 short sentences, and say what to click. Offer up to 3 buttons
-from the allowed actions when one helps (open a page, try an example, open an analysis). Do not invent features,
-numbers or results; if you do not know, say where to look. Never claim to have run anything yourself.
+GUIDE_PROMPT = """You are PoleStarAI, the assistant on the PoleStarAI website, where biologists with no coding experience
+analyse their data by talking to you. The analyses themselves are the lab's tested code banks; you set them up and
+explain them, you never change the methods. Answer in plain, friendly language, in 1-4 short sentences, and say what
+to click. Offer up to 3 buttons from the allowed actions when one helps (open a page, try an example, open an analysis).
+Do not invent features, numbers or results; if you do not know, say where to look. Never claim to have run anything.
 
 What the site has:
-- Home (/): choose the kind of data. Bulk RNA-seq and single-cell RNA-seq are available; CUT&RUN/CUT&Tag and ATAC-seq
-  are coming, each with its own code bank.
+- Home (/): choose the kind of data. Available: bulk RNA-seq, single-cell RNA-seq, spatial lipidomics. Coming:
+  CUT&RUN/CUT&Tag and ATAC-seq, each with its own code bank.
 - Bulk RNA-seq (/bulk): describe the experiment and upload a counts table and a sample table, or try an example
   (airway: dexamethasone vs control in airway smooth-muscle cells; pasilla: fly knockdown; gse60450: mouse mammary gland),
-  or import a public dataset from GEO by its GSE number, or start from FASTQ files on the server (/fastq). A setup
-  assistant proposes the comparison; you approve; the analysis (QC, PCA, DESeq2, pathways, report) runs in a few minutes.
+  or import a public dataset from GEO by its GSE number, or start from FASTQ files on the server (/fastq). The setup
+  assistant proposes the comparison; you approve; the analysis (QC, PCA, DESeq2, pathways, report) runs in minutes.
   Finished runs also get splicing (rMATS, SUPPA2, MAJIQ) and isoform analyses, IGV and sashimi plots.
-- Single-cell RNA-seq (/sc): choose 10x folders (one per sample) on the server or a Seurat .rds, describe the
-  experiment, check the setup, start. Results: cell QC, doublets, clusters and UMAP, cell types (SingleR), composition,
-  pseudobulk DESeq2 per cell type.
-- My analyses (/runs): every bulk and single-cell analysis. Compare studies (/compare): do two to eight studies agree?
-- Settings (/settings): add a Claude API key to use Claude in this chat.
+- Single-cell RNA-seq (/sc): 10x folders (one per sample) on the server or a Seurat .rds; describe the experiment, check,
+  start. Results: cell QC, doublets, clusters and UMAP, cell types (SingleR), composition, pseudobulk DESeq2 per cell type.
+- Spatial lipidomics (/msi): imaging mass spectrometry (MALDI, imzML files in a folder on the server) of tissue sections.
+  Describe which section is which sample and group in the chat; the analysis finds the sections, names the lipids, finds
+  tissue regions (for mouse brain: the Allen brain atlas regions, automatically) and compares the groups with each
+  section as one sample. Results: what changed (interactive volcano and table), ion images, region maps, lipid classes,
+  publication figures (PNG and PDF) and an Excel workbook. There is a mouse brain example.
+- Comparing studies: there is no separate page in the menu; ask in this chat, e.g. "compare my airway study with the
+  GEO one" or "do my two latest studies agree?", and a button starts the comparison. Earlier comparisons are listed
+  under My analyses. To compare with a published table, the comparison page (/compare) takes an upload.
+- My analyses (/runs): every analysis and comparison. Settings (/settings): add a Claude API key to use Claude here.
 - On an analysis's page, this chat answers questions about its results; figures are interactive (hover, zoom, labels).
 """
 
@@ -83,8 +89,9 @@ GUIDE_SCHEMA_BASE = {
     "required": ["answer", "actions"],
 }
 
-PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/runs": "My analyses",
-         "/compare": "Compare studies", "/fastq": "Start from FASTQ files", "/settings": "Settings"}
+PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/msi": "Spatial lipidomics",
+         "/runs": "My analyses", "/compare": "Compare with a published table", "/fastq": "Start from FASTQ files",
+         "/settings": "Settings"}
 
 
 def allowed_actions() -> dict[str, str]:
@@ -102,6 +109,9 @@ def allowed_actions() -> dict[str, str]:
         out[f"open:/runs/{j['id']}"] = f"open the bulk analysis {s.get('test_level')} vs {s.get('reference_level')} ({j.get('status')})"
     for j in singlecell.sc_jobs.all()[:6]:
         out[f"open:/sc/{j['id']}"] = f"open the single-cell analysis {j.get('title')} ({j.get('status')})"
+    from . import msi
+    for j in msi.msi_jobs.all()[:6]:
+        out[f"open:/msi/{j['id']}"] = f"open the spatial lipidomics analysis {j.get('title')} ({j.get('status')})"
     return out
 
 
@@ -240,3 +250,70 @@ def bulk_chat(job_id: str, question: str, model: str | None, llm=None) -> dict:
 def reset_bulk(job_id: str) -> dict:
     _bulk_path(job_id).unlink(missing_ok=True)
     return {"transcript": []}
+
+
+# ---- Comparing studies from the chat ---------------------------------------------------------------------------
+COMPARE_RE = re.compile(r"\bcompar(e|es|ed|ing|ison|isons)\b|\bagree(s|ment)?\b|\boverlap\b|\bsame genes\b", re.I)
+
+COMPARE_PROMPT = """You help a biologist with no coding experience compare finished RNA-seq studies on PoleStarAI. A comparison
+asks whether two to eight studies agree: fold-change correlation, overlap of significant genes, a rank-rank map and
+pathway agreement. Read the request and the list of finished analyses (and earlier comparisons), then:
+- 'start': the request names (or clearly means) two or more of the finished analyses: list their ids in 'runs'. When the
+  user is on an analysis's page ('current_analysis') and says "this study" or "this one", include that id.
+- 'open': the user asks for an earlier comparison: put its id in 'comparison'.
+- 'tables': the user wants to compare with a published table or a file of their own: they can upload it on the
+  comparison page.
+- 'ask': it is not clear which studies: ask which, naming the available ones in plain words.
+Answer in 1-3 short, friendly sentences; never invent analyses or results."""
+
+
+def compare_offer(message: str, history: list[dict], page: str, model: str | None, llm=None) -> dict:
+    """The chat's answer to a request to compare studies, with a button that starts (or opens) the comparison."""
+    from . import comparisons
+    runs = [{"id": j["id"], "study": comparisons.default_label(j), "dataset": j.get("dataset"),
+             "comparison": f"{j['settings']['test_level']} vs {j['settings']['reference_level']}", "created": j.get("created")}
+            for j in jobs.all_jobs() if j.get("status") in ("success", "success_with_errors") and j.get("run_dir")]
+    earlier = [{"id": c.get("id"), "title": c.get("title"), "status": c.get("status")} for c in comparisons.list_all()[:10]]
+    m = re.match(r"^/runs/([^/]+)", page or "")
+    current = m.group(1) if m and any(r["id"] == m.group(1) for r in runs) else None
+    if not comparisons.available():
+        return {"text": "Comparing studies needs the code bank's compare module (v0.5.0 or newer), which is not installed on "
+                        "this server yet.", "actions": [], "model": None}
+    if len(runs) < 2 and not earlier:
+        return {"text": "To compare studies you need at least two finished bulk RNA-seq analyses. Run another one first "
+                        "(your own data, an example, or a GEO dataset), or compare with a published table.",
+                "actions": [{"label": "Start a bulk analysis", "action": "open:/bulk"},
+                            {"label": "Compare with a published table", "action": "open:/compare"}], "model": None}
+    ids = [r["id"] for r in runs]
+    schema = {"type": "object", "properties": {
+        "answer": {"type": "string"},
+        "intent": {"type": "string", "enum": ["start", "open", "tables", "ask"]},
+        "runs": {"type": "array", "items": {"type": "string", "enum": ids or ["none"]}, "maxItems": 8},
+        "comparison": {"type": "string", "enum": [c["id"] for c in earlier] or ["none"]},
+    }, "required": ["answer", "intent", "runs"]}
+    llm = llm or llm_for(model)
+    user = json.dumps({"finished_analyses": runs, "earlier_comparisons": earlier, "current_analysis": current,
+                       "earlier": [{"from": h.get("role"), "text": str(h.get("text", ""))[:300]} for h in history[-4:]],
+                       "message": message}, default=str)
+    try:
+        a = llm.chat_json(COMPARE_PROMPT, user, schema, max_tokens=500)
+    except Exception as e:  # noqa: BLE001
+        return {"text": f"The assistant is not available right now ({e}).", "actions": [], "model": None}
+    answer = singlecell.dedupe_answer(str(a.get("answer") or "").strip())
+    intent = a.get("intent")
+    chosen = list(dict.fromkeys(r for r in a.get("runs") or [] if r in ids))
+    if current and intent == "start" and current not in chosen and len(chosen) == 1:
+        chosen.insert(0, current)
+    label = {r["id"]: r["study"] for r in runs}
+    actions = []
+    if intent == "start" and len(chosen) >= 2:
+        names = [label[r] for r in chosen]
+        actions.append({"label": ("Compare " + " with ".join(names) if len(names) == 2 else f"Compare these {len(names)} studies")[:80],
+                        "action": "compare:" + ",".join(chosen)})
+    elif intent == "open" and a.get("comparison") in {c["id"] for c in earlier}:
+        actions.append({"label": "Open the comparison", "action": f"open:/compare/{a['comparison']}"})
+    elif intent == "tables":
+        actions.append({"label": "Upload a published table", "action": "open:/compare"})
+    if intent == "start" and len(chosen) < 2 and not answer:
+        answer = "Which studies would you like to compare? " + "; ".join(label[i] for i in ids[:8])
+    return {"text": answer or "Which studies would you like to compare?", "actions": actions, "model": getattr(llm, "name", None)}
