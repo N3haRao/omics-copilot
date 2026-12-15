@@ -1144,6 +1144,20 @@ def copilot_compare(body: GuideMessage) -> dict:
     return copilot.compare_offer(body.message, body.history[-6:], body.page, body.model)
 
 
+class ExplainFigure(BaseModel):
+    title: str = Field(default="", max_length=300)
+    caption: str = Field(default="", max_length=3000)
+    summary: str = Field(min_length=1, max_length=6000)
+    page: str = Field(default="/", max_length=300)
+    model: str | None = None
+
+
+@app.post("/api/copilot/explain")
+def copilot_explain(body: ExplainFigure) -> dict:
+    """The "Explain" button on a figure: a plain-language explanation from what the figure shows."""
+    return copilot.explain_figure(body.title, body.caption, body.summary, body.page, body.model)
+
+
 class ChatCompare(BaseModel):
     runs: list[str] = Field(min_length=2, max_length=8)
     title: str | None = None
