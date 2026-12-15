@@ -1,3 +1,5 @@
+import { useExplainFigure } from "./Copilot";
+import { summarizeChart } from "../explain";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import Chart, { type ChartSpec } from "./Chart";
 
@@ -23,6 +25,7 @@ export function FigureCard({ f }: { f: FigureItem }) {
   const [spec, setSpec] = useState<ChartSpec | null | undefined>(undefined);
   const [mode, setMode] = useState<"chart" | "image">("chart");
   const [zoom, setZoom] = useState(false);
+  const explain = useExplainFigure();
 
   useEffect(() => {
     const el = ref.current;
@@ -53,6 +56,7 @@ export function FigureCard({ f }: { f: FigureItem }) {
             <button type="button" className={mode === "image" ? "on" : ""} onClick={() => setMode("image")}>Code bank figure</button>
           </div>
         )}
+        <ExplainButton onClick={() => explain({ title: f.title, caption: f.caption, summary: spec ? summarizeChart(spec) : `A static figure. ${f.caption ?? ""}` })} />
         <a className="small" href={f.download} title="The code bank's figure (PNG), for papers">PNG</a>
       </div>
       {showChart ? <Fallback fallback={<img src={f.png} alt={f.title} />}><Chart spec={spec} name={f.key.replace(/\.png$/, "").replace(/[^A-Za-z0-9]+/g, "_")} source={f.png} /></Fallback>
@@ -75,6 +79,7 @@ export function VizCard({ url, params = {}, title, caption, controls, wait, name
 }) {
   const [spec, setSpec] = useState<ChartSpec | null | undefined>(undefined);
   const [reason, setReason] = useState("");
+  const explain = useExplainFigure();
   const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
   const ready = !wait;
   useEffect(() => {
@@ -87,7 +92,8 @@ export function VizCard({ url, params = {}, title, caption, controls, wait, name
   }, [url, q, ready]);
   return (
     <figure className="figure-card interactive">
-      <div className="figure-head"><strong>{title}</strong><span className="spacer" />{controls}</div>
+      <div className="figure-head"><strong>{title}</strong><span className="spacer" />{controls}
+        {spec && spec.type !== "message" && <ExplainButton onClick={() => explain({ title, caption, summary: summarizeChart(spec) })} />}</div>
       {spec ? <Fallback fallback={<p className="muted">This figure could not be drawn.</p>}><Chart spec={spec} name={name} source={url} /></Fallback>
         : spec === undefined ? <div className="figure-placeholder muted small"><span className="spinner" /> Loading…</div>
         : <p className="muted small" style={{ margin: "8px 0" }}>{wait || reason}</p>}
@@ -106,4 +112,9 @@ export function GeneInput({ value, onChange, placeholder = "Gene, e.g. ISG15" }:
       <button type="submit" className="secondary small-btn" disabled={!draft.trim()}>Show</button>
     </form>
   );
+}
+
+/** "Explain" on a figure card: PoleStarAI explains the figure in plain words in the chat. */
+export function ExplainButton({ onClick }: { onClick: () => void }) {
+  return <button type="button" className="secondary small-btn explain-btn" onClick={onClick} title="PoleStarAI explains this figure in plain words">✦ Explain</button>;
 }
