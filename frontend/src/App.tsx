@@ -11,19 +11,21 @@ import Igv from "./pages/Igv";
 import OmicsHome from "./pages/OmicsHome";
 import SingleCell from "./pages/SingleCell";
 import ScRun from "./pages/ScRun";
+import Msi from "./pages/Msi";
+import MsiRun from "./pages/MsiRun";
 import { CopilotProvider } from "./components/Copilot";
 
 export default function App() {
   return (
     <CopilotProvider>
       <header className="topbar">
-        <Link to="/" className="brand">Omics Copilot</Link>
+        <Link to="/" className="brand"><span className="brand-star" aria-hidden>✦</span> PoleStarAI</Link>
         <nav>
           <NavLink to="/" end>Home</NavLink>
           <NavLink to="/bulk">Bulk RNA-seq</NavLink>
           <NavLink to="/sc">Single-cell</NavLink>
+          <NavLink to="/msi">Spatial lipidomics</NavLink>
           <NavLink to="/runs">My analyses</NavLink>
-          <NavLink to="/compare">Compare studies</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
       </header>
@@ -33,6 +35,8 @@ export default function App() {
           <Route path="/bulk" element={<Home />} />
           <Route path="/sc" element={<SingleCell />} />
           <Route path="/sc/:jobId" element={<ScRun />} />
+          <Route path="/msi" element={<Msi />} />
+          <Route path="/msi/:jobId" element={<MsiRun />} />
           <Route path="/datasets/:uploadId" element={<Dataset />} />
           <Route path="/fastq" element={<Fastq />} />
           <Route path="/fastq/:jobId" element={<Fastq />} />
