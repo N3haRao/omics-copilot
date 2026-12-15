@@ -112,6 +112,8 @@ export function Volcano({ data, testLevel, refLevel, labels, height = 460, fileN
       </div>
       <Scatter x={x} y={y} group={group} groups={groups} label={(i) => data.label[i]} tooltip={tooltip}
         labelled={labels.labelled} onPointClick={labels.toggle} height={height} fileName={`${fileName}_${mode}`}
+        explainTitle={mode === "volcano" ? `Volcano plot: ${testLevel} vs ${refLevel}` : `MA plot: ${testLevel} vs ${refLevel}`}
+        explainCaption={`Each point is a gene. Significant: adjusted p < ${data.padj_cutoff}${lfc > 0 ? ` and |log2 fold change| > ${lfc}` : ""}.`}
         xLabel={mode === "volcano" ? `log2 fold change (${testLevel} vs ${refLevel})` : "log10 mean count"}
         yLabel={mode === "volcano" ? "−log10 adjusted p-value" : `log2 fold change (${testLevel} vs ${refLevel})`}
         vLines={mode === "volcano" && lfc > 0 ? [-lfc, lfc] : undefined}
@@ -150,6 +152,7 @@ export function PcaPlot({ data, defaultColour, height = 400 }: { data: PcaPoints
       </div>
       <Scatter x={toNum(data.pcs[ax[0]])} y={toNum(data.pcs[ax[1]])} group={group} groups={groups} radius={6} alpha={0.9}
         label={(i) => data.samples[i]} labelled={labelled} height={height} fileName={`pca_${ax[0]}_${ax[1]}`}
+        explainTitle={`PCA of the samples, coloured by ${colour}`} explainCaption="Each point is a sample; samples with similar gene expression sit close together."
         xLabel={`${ax[0]}${pct(ax[0])}`} yLabel={`${ax[1]}${pct(ax[1])}`}
         tooltip={(i) => (<><strong>{data.samples[i]}</strong>
           {Object.entries(data.metadata).map(([k, v]) => <div key={k}><span className="muted">{k}:</span> {v[i]}</div>)}
@@ -181,6 +184,8 @@ export function UmapPlot({ data, height = 520, initial }: { data: UmapPoints; he
       <Scatter x={data.x} y={data.y} group={c.codes} groups={groups} radius={radius} alpha={0.7} equalAspect
         groupLabels={names && c.levels.length <= 40} label={() => ""} height={height} fileName={`umap_by_${by}`}
         xLabel="UMAP 1" yLabel="UMAP 2"
+        explainTitle={`UMAP of the cells, coloured by ${UMAP_NAMES[by] ?? by}`}
+        explainCaption="Each point is a cell; cells with similar gene expression sit close together. The axes have no units."
         tooltip={(i) => (<>{keys.map((k) => <div key={k}><span className="muted">{UMAP_NAMES[k] ?? k}:</span> <strong>{data.colour_by[k].levels[data.colour_by[k].codes[i]]}</strong></div>)}</>)}
         note={data.n_total > data.n_cells ? `Showing a random ${data.n_cells.toLocaleString()} of ${data.n_total.toLocaleString()} cells.` : undefined} />
     </div>
@@ -209,3 +214,4 @@ export function InteractiveVolcano({ jobId, r, height, labels: outer }: {
   return <Volcano data={data} labels={outer ?? own} height={height} testLevel={r.resolved_params.test_level}
     refLevel={r.resolved_params.reference_level} fileName={`volcano_${r.resolved_params.test_level}_vs_${r.resolved_params.reference_level}`} />;
 }
+
