@@ -32,8 +32,14 @@ export type CopilotAdapter = {
   disabled?: string;          // why the chat cannot be used yet (e.g. "Choose your data first")
 };
 
-type Registry = { register: (a: CopilotAdapter | null) => void; open: (prefill?: string) => void };
-const RegistryCtx = createContext<Registry>({ register: () => undefined, open: () => undefined });
+export type ExplainRequest = { title: string; caption?: string; summary: string };
+type Registry = {
+  register: (a: CopilotAdapter | null) => void;
+  open: (prefill?: string) => void;
+  ask: (text: string) => void;                 // open the chat and send this message to the page's assistant
+  explain: (req: ExplainRequest) => void;       // open the chat and explain a figure from its summary
+};
+const RegistryCtx = createContext<Registry>({ register: () => undefined, open: () => undefined, ask: () => undefined, explain: () => undefined });
 
 /** Plug a page's assistant into the docked chat (pass null to use the site guide). */
 export function useCopilot(adapter: CopilotAdapter | null) {
@@ -42,6 +48,9 @@ export function useCopilot(adapter: CopilotAdapter | null) {
   useEffect(() => () => register(null), [register]);
 }
 export function useOpenCopilot() { return useContext(RegistryCtx).open; }
+export function useAskCopilot() { return useContext(RegistryCtx).ask; }
+/** "Explain" for a figure: opens the chat, which explains the figure in plain words from what it shows. */
+export function useExplainFigure() { return useContext(RegistryCtx).explain; }
 
 const LS = { model: "copilot.model", open: "copilot.open", guide: "copilot.guide" };
 // "compare this study with the airway one", "do my two studies agree?"
@@ -66,19 +75,24 @@ export function CopilotProvider({ children }: { children: ReactNode }) {
   // open by default on wide screens; on phones (where it is a sheet over the page) it starts closed
   const [open, setOpen] = useState(() => { const v = ls.get(LS.open); return v === null ? window.innerWidth > 700 : v !== "0"; });
   const [prefill, setPrefill] = useState<string | null>(null);
+  const [request, setRequest] = useState<DockRequest | null>(null);
   const registry = useMemo<Registry>(() => ({
     register: (a) => setAdapter(a),
     open: (p) => { setOpen(true); ls.set(LS.open, "1"); if (p) setPrefill(p); },
+    ask: (text) => { setOpen(true); ls.set(LS.open, "1"); setRequest({ kind: "ask", text, at: Date.now() }); },
+    explain: (req) => { setOpen(true); ls.set(LS.open, "1"); setRequest({ kind: "explain", req, at: Date.now() }); },
   }), []);
   useEffect(() => { document.body.classList.toggle("copilot-open", open); }, [open]);
   return (
     <RegistryCtx.Provider value={registry}>
       {children}
       <Dock adapter={adapter} open={open} setOpen={(o) => { setOpen(o); ls.set(LS.open, o ? "1" : "0"); }}
-        prefill={prefill} clearPrefill={() => setPrefill(null)} />
+        prefill={prefill} clearPrefill={() => setPrefill(null)} request={request} clearRequest={() => setRequest(null)} />
     </RegistryCtx.Provider>
   );
 }
+
+type DockRequest = { kind: "ask"; text: string; at: number } | { kind: "explain"; req: ExplainRequest; at: number };
 
 // ---- The site guide (pages without their own assistant) --------------------------------------------------------
 function useGuide(): CopilotAdapter {
@@ -164,8 +178,9 @@ function ModelPicker({ model, setModel, status }: { model: ChatModelId; setModel
 }
 
 // ---- The panel ---------------------------------------------------------------------------------------------------
-function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
+function Dock({ adapter, open, setOpen, prefill, clearPrefill, request, clearRequest }: {
   adapter: CopilotAdapter | null; open: boolean; setOpen: (o: boolean) => void; prefill: string | null; clearPrefill: () => void;
+  request: DockRequest | null; clearRequest: () => void;
 }) {
   const guide = useGuide();
   const a = adapter ?? guide;
@@ -206,6 +221,25 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
     if (COMPARE_RE.test(t) && STUDY_RE.test(t)) { compare(t); return; }
     a.send(t, model);
   };
+  // a message from the page (the home page's box) or a figure to explain
+  useEffect(() => {
+    if (!request || a.busy || sideBusy) return;
+    clearRequest();
+    if (request.kind === "ask") { send(request.text); return; }
+    explain(request.req);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, a.busy, sideBusy]);
+  async function explain(req: ExplainRequest) {
+    const key = a.key;
+    const next: DockMessage[] = [...(side[key] ?? []), { role: "user", text: `Explain this figure: ${req.title}` }];
+    setSide((s) => ({ ...s, [key]: next })); setSideBusy(true);
+    try {
+      const r = await api.copilot.explain({ title: req.title, caption: req.caption ?? "", summary: req.summary, page: loc.pathname, model });
+      setSide((s) => ({ ...s, [key]: [...next, { role: "assistant", text: r.text, model: r.model }] }));
+    } catch (e) {
+      setSide((s) => ({ ...s, [key]: [...next, { role: "error", text: (e as Error).message }] }));
+    } finally { setSideBusy(false); }
+  }
   async function compare(t: string) {
     const key = a.key;
     const before = side[key] ?? [];
@@ -277,7 +311,7 @@ function Dock({ adapter, open, setOpen, prefill, clearPrefill }: {
             {a.messages.map((m, i) => <Bubble key={i} m={m} onAction={doAction} busy={actionBusy} />)}
             {extra.map((m, i) => <Bubble key={`side${i}`} m={m} onAction={doAction} busy={actionBusy} />)}
             {a.busy && <div className="bubble assistant muted"><span className="spinner" /> {a.busyText ?? "Reading the results…"}</div>}
-            {sideBusy && <div className="bubble assistant muted"><span className="spinner" /> Looking at your analyses…</div>}
+            {sideBusy && <div className="bubble assistant muted"><span className="spinner" /> Thinking…</div>}
             <div ref={bottom} />
           </div>
           {a.disabled && <p className="copilot-disabled small">{a.disabled}</p>}
