@@ -1,3 +1,4 @@
+import { useExplainFigure } from "./Copilot";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 // A canvas scatter plot for the interactive figures (volcano, MA, PCA, UMAP): hover for a point's details, drag a box
@@ -30,6 +31,8 @@ type Props = {
   colorLabel?: string;
   fileName?: string;
   note?: ReactNode;
+  explainTitle?: string;             // show an "Explain" button: PoleStarAI explains this plot from what it shows
+  explainCaption?: string;
 };
 
 type Domain = { x0: number; x1: number; y0: number; y1: number };
@@ -87,7 +90,33 @@ function ticks(a: number, b: number, n = 6): number[] {
 }
 const fmtTick = (v: number) => (Math.abs(v) >= 1e4 || (Math.abs(v) < 1e-2 && v !== 0) ? v.toExponential(0) : String(+v.toFixed(3)));
 
+/** What this scatter plot shows, for the "Explain" button (only numbers that are on the plot). */
+function scatterSummary(p: Props): string {
+  const n = p.x.length;
+  const f = (v: number) => (!Number.isFinite(v) ? "NA" : Math.abs(v) !== 0 && (Math.abs(v) < 1e-3 || Math.abs(v) >= 1e5) ? v.toExponential(2) : String(Number(v.toPrecision(3))));
+  const out = [`Scatter plot of ${n.toLocaleString()} points; x axis: ${p.xLabel}; y axis: ${p.yLabel}.`,
+    "Groups: " + p.groups.map((g, i) => `${g.name} (${g.count ?? Array.from(p.group).filter((x) => x === i).length})`).join("; ") + "."];
+  if (p.hLines?.length) out.push(`Dashed horizontal line(s) at y = ${p.hLines.map(f).join(", ")}.`);
+  if (p.vLines?.length) out.push(`Dashed vertical line(s) at x = ${p.vLines.map(f).join(", ")}.`);
+  if (p.colorLabel) out.push(`Colour shows ${p.colorLabel}.`);
+  const lab = p.labelled ? [...p.labelled].slice(0, 15) : [];
+  if (lab.length) {
+    out.push("Labelled points (name: x, y, group):");
+    for (const i of lab) out.push(`- ${p.label(i)}: ${f(p.x[i])}, ${f(p.y[i])}, ${p.groups[p.group[i]]?.name ?? ""}`);
+  }
+  if (p.groupLabels) {
+    out.push("Where each group sits (centre x, y):");
+    p.groups.slice(0, 30).forEach((g, gi) => {
+      let sx = 0, sy = 0, k = 0;
+      for (let i = 0; i < n; i++) if (p.group[i] === gi && Number.isFinite(p.x[i]) && Number.isFinite(p.y[i])) { sx += p.x[i]; sy += p.y[i]; k++; }
+      if (k) out.push(`- ${g.name}: ${f(sx / k)}, ${f(sy / k)}`);
+    });
+  }
+  return out.join("\n").slice(0, 4000);
+}
+
 export default function Scatter(p: Props) {
+  const explainFigure = useExplainFigure();
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
@@ -374,6 +403,8 @@ export default function Scatter(p: Props) {
           </button>))}
         <span className="spacer" />
         {zoom && <button type="button" className="secondary small-btn" onClick={() => setZoom(null)}>Reset zoom</button>}
+        {p.explainTitle && <button type="button" className="secondary small-btn explain-btn" title="PoleStarAI explains this figure in plain words"
+          onClick={() => explainFigure({ title: p.explainTitle!, caption: p.explainCaption, summary: scatterSummary(p) })}>✦ Explain</button>}
         <button type="button" className="secondary small-btn" onClick={savePng} title="Save this view as a PNG">Save view (PNG)</button>
       </div>
       <div ref={wrap} className="scatter-canvas" style={{ height }}>
