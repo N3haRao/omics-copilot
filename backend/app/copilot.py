@@ -317,3 +317,27 @@ def compare_offer(message: str, history: list[dict], page: str, model: str | Non
     if intent == "start" and len(chosen) < 2 and not answer:
         answer = "Which studies would you like to compare? " + "; ".join(label[i] for i in ids[:8])
     return {"text": answer or "Which studies would you like to compare?", "actions": actions, "model": getattr(llm, "name", None)}
+
+
+# ---- "Explain this figure" -----------------------------------------------------------------------------------
+EXPLAIN_PROMPT = """You are PoleStarAI. A biologist with no computational background pressed "Explain" on a figure in their
+analysis. Explain it in plain, friendly words: (1) what the figure shows (what each point, bar or colour is), (2) how to
+read it (the axes, the colours, any lines), (3) what stands out in THIS figure, using only the names and numbers in the
+summary given, never other numbers. Avoid jargon; when you must use a term (log2 fold change, q value, PCA), say in a
+few words what it means. 4-7 short sentences or a few bullet points. Do not claim more than the figure shows; if
+something would need a statistical test that is not shown, say where to look (the results tables or the chat)."""
+
+EXPLAIN_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+
+def explain_figure(title: str, caption: str, summary: str, page: str, model: str | None, llm=None) -> dict:
+    llm = llm or llm_for(model)
+    user = json.dumps({"figure_title": title[:200], "caption": caption[:1500], "what_the_figure_shows": summary[:4500],
+                       "page": page})
+    try:
+        a = llm.chat_json(EXPLAIN_PROMPT, user, EXPLAIN_SCHEMA, max_tokens=700)
+    except Exception as e:  # noqa: BLE001
+        return {"text": f"The assistant is not available right now ({e}). The caption under the figure says what it shows.",
+                "model": None}
+    text = singlecell.dedupe_answer(str(a.get("answer") or "").strip())
+    return {"text": text or "Sorry, I could not explain this figure.", "model": getattr(llm, "name", None)}
