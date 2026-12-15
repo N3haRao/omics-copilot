@@ -141,3 +141,18 @@ def test_compare_start_route_checks_runs(monkeypatch):
     assert c.post("/api/copilot/compare/start", json={"runs": ["r0", "nope"]}).status_code == 422
     assert c.post("/api/copilot/compare/start", json={"runs": ["r0", "r1"]}).status_code == 200
     assert [s["job_id"] for s in started["spec"]["studies"]] == ["r0", "r1"]
+
+
+def test_explain_figure_uses_only_the_summary(monkeypatch):
+    llm = ScriptedLLM([{"answer": "Each dot is a gene; right means higher in treated."}])
+    r = copilot.explain_figure("Volcano", "caption", "Scatter plot of 3 points.\n- IL6: 2.1, 5.3, up", "/runs/x", "ollama", llm=llm)
+    assert r["text"].startswith("Each dot") and "IL6: 2.1" in llm.calls[0]["user"]
+    assert "only the names and numbers" in llm.calls[0]["system"]
+    r = copilot.explain_figure("x", "", "y", "/", "ollama", llm=ScriptedLLM([]))
+    assert "not available" in r["text"]
+
+
+def test_explain_route():
+    from app.main import app
+    c = TestClient(app)
+    assert c.post("/api/copilot/explain", json={"title": "t", "summary": ""}).status_code == 422
