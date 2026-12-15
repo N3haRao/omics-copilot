@@ -636,6 +636,26 @@ export const api = {
       request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, json({ question, model: model ?? null })),
     resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/sc/jobs/${id}/chat`, { method: "DELETE" }),
   },
+  msi: {
+    status: () => request<MsiStatus>("/api/msi/status"),
+    inspect: (server: string) => request<MsiFolder>("/api/msi/inspect", json({ server })),
+    example: () => request<MsiSetup & { folder: string; folder_label: string; files: MsiFile[] }>("/api/msi/example", { method: "POST" }),
+    assist: (spec: MsiSpec, messages: { role: string; text: string }[], model: ChatModelId) =>
+      request<{ answer: string; setup: MsiSetup; changes: string[] }>("/api/msi/assist", json({ spec, messages, model })),
+    check: (spec: MsiSpec) => request<{ ok: boolean; lines: { status: string; text: string }[] }>("/api/msi/check", json(spec)),
+    start: (spec: MsiSpec) => request<MsiJob>("/api/msi/jobs", json(spec)),
+    jobs: () => request<MsiJob[]>("/api/msi/jobs"),
+    job: (id: string) => request<MsiOverview>(`/api/msi/jobs/${id}`),
+    cancel: (id: string) => request<MsiJob>(`/api/msi/jobs/${id}/cancel`, { method: "POST" }),
+    peaks: (id: string, mode: string, region: string, q: string, onlySig: boolean) =>
+      request<{ rows: MsiPeak[]; total: number }>(`/api/msi/jobs/${id}/peaks?` + new URLSearchParams({ mode, region, q, only_significant: String(onlySig) })),
+    ions: (id: string, mode: string) => request<MsiIonIndex>(`/api/msi/jobs/${id}/ions?mode=${encodeURIComponent(mode)}`),
+    ion: (id: string, mode: string, i: number) => request<MsiImages & { label: string; max: number | null; pixel_size_um: number | null }>(`/api/msi/jobs/${id}/ions/${i}?mode=${encodeURIComponent(mode)}`),
+    map: (id: string, mode: string, kind: "territory" | "atlas") => request<MsiImages & { categories: string[] }>(`/api/msi/jobs/${id}/map/${kind}?mode=${encodeURIComponent(mode)}`),
+    chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`),
+    ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, json({ question, model })),
+    resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, { method: "DELETE" }),
+  },
   copilot: {
     status: () => request<CopilotStatus>("/api/copilot/status"),
     guide: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
@@ -644,6 +664,9 @@ export const api = {
     ask: (id: string, question: string, model: ChatModelId) =>
       request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, json({ question, model })),
     reset: (id: string) => request<{ transcript: ScMessage[] }>(`/api/runs/${id}/copilot`, { method: "DELETE" }),
+    compare: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
+      request<{ text: string; actions: CopilotAction[]; model: string | null }>("/api/copilot/compare", json({ message, page, history, model })),
+    compareStart: (runs: string[]) => request<{ id: string }>("/api/copilot/compare/start", json({ runs })),
   },
 };
 
@@ -713,3 +736,33 @@ export const extraFileUrl = (jobId: string, module: ExtraModule, path: string, d
 
 export const compareFileUrl = (id: string, path: string, download = false) =>
   `/api/comparisons/${id}/files/${path}` + (download ? "?download=true" : "");
+
+// ---- Spatial lipidomics (MALDI-MSI) ----------------------------------------------------------------------------
+export interface MsiStatus { available: boolean; why: string | null; version: string | null; references: Record<string, boolean>;
+  example: { ready: boolean; brain: boolean }; matrices: string[]; steps: { name: string; text: string }[] }
+export interface MsiFile { rel: string; name: string; ibd: boolean; size_gb: number; polarity: string | null; n_spectra: number | null;
+  pixel_size_um: number | null; mode: string; slide: string }
+export interface MsiFolder { folder: string; folder_label: string; files: MsiFile[]; slides: string[]; modes: string[];
+  sheet: { file: string; rows: Record<string, string>[] } | null; missing_ibd: string[] }
+export interface MsiRow { sample_id: string; group: string; slide: string; section: number }
+export interface MsiSetup { rows: MsiRow[]; control?: string; case?: string; species?: string; tissue?: string; matrix?: string;
+  pixel_size_um?: number | null; title?: string; description?: string }
+export interface MsiSpec extends MsiSetup { folder?: string; server?: string; folder_label?: string; files: MsiFile[]; transcript?: ScMessage[] }
+export interface MsiJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null;
+  modes: string[]; rows: MsiRow[]; species?: string; tissue?: string; control?: string; case?: string; folder_label?: string;
+  description?: string; codebank_version?: string; matrix?: string }
+export interface MsiFigure { file: string; pdf: string; kind: string; legend: string }
+export interface MsiMode { mode: string; sections?: Record<string, string | number | boolean | null>[]; section_figures?: string[];
+  mass_accuracy?: Record<string, unknown>; regions: { name: string; kind: string; label: string; sections: number }[];
+  registration?: Record<string, string | number | boolean | null>[]; registration_figures?: string[];
+  territories?: Record<string, string | number | boolean | null>[]; figures: MsiFigure[]; tables: Record<string, string>; excel?: string;
+  summary?: Record<string, Record<string, unknown>> }
+export interface MsiOverview { job: MsiJob; done: boolean; status: MsiStatus; progress: { name: string; text: string; status: string; seconds: number | null }[];
+  design?: Record<string, unknown>; warnings?: string[]; modes?: MsiMode[]; headline?: string[]; methods_md?: string }
+export interface MsiPeak { peak_id: string; mz: number; label: string; lipid_class: string | null; log2fc: number | null; ci_low: number | null;
+  ci_high: number | null; p: number | null; q: number | null; significant: boolean; normalisation_check: string | null; log2fc_median: number | null;
+  mean_control: number | null; mean_case: number | null; ppm_error: number | null }
+export interface MsiIonIndex { peaks: { i: number; peak_id: string; label: string; mz: number; log2fc: number | null; q: number | null; max: number | null }[];
+  sections: string[]; groups: string[]; pixel_size_um: number | null }
+export interface MsiImages { sections: { name: string; group?: string; width: number; height: number; data: string }[] }
+export const msiFileUrl = (id: string, rel: string, download = false) => `/api/msi/jobs/${id}/files/${rel}` + (download ? "?download=true" : "");
