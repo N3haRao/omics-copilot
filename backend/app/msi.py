@@ -1,0 +1,931 @@
+"""Spatial lipidomics (MALDI-MSI): the site's side of the msi code bank (github.com/N3haRao/msi-codebank).
+
+The code bank lives in its own folder ($MSI_CODEBANK, default $COPILOT_HOME/msi-codebank) with its own Python
+($MSI_PYTHON, default $COPILOT_HOME/envs/msi/bin/python, made by its install/install_msi.sh) and reference data
+($COPILOT_HOME/cache/msi). The site never imports it: it writes a sample sheet and a parameter file, runs
+scripts/run_msi.py, and reads the run folder (run_status.json for progress, the MSxx step folders for results).
+
+Setup is chat-first: the user points at a folder of imzML files on the server (or tries the example) and describes the
+experiment; the setup assistant proposes the sample sheet (which section of which file is which sample and group),
+the groups to compare, species and tissue (mouse + brain turns on the Allen atlas regions) and the matrix. The user can
+correct any cell in the table. The code bank's own checks (MS01) run before anything heavy.
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .config import settings
+
+FINAL = {"success", "failed", "cancelled", "interrupted"}
+MATRICES = {"DAN": "C10H10N2", "DHB": "C7H6O4", "CHCA": "C10H7NO3", "9-AA": "C13H10N2", "norharmane": "C11H8N2"}
+MODE_TOKENS = re.compile(r"(^|[_\-. ])(lip(id)?s?|met(abolites?)?|neg(ative)?|pos(itive)?|mode|ion)(?=$|[_\-. ])", re.I)
+STEP_TEXT = {
+    "MS01_validate_inputs": "Checking the files and the design",
+    "MS02_tissue_qc": "Finding the tissue and the sections, checking mass accuracy",
+    "MS03_peaks": "Finding the peaks and measuring them in every pixel",
+    "MS04_annotate": "Naming the lipids",
+    "MS05_normalize": "Normalising the pixels",
+    "MS06_spatial": "Finding spatial patterns and tissue territories",
+    "MS07_regions": "Defining the regions to compare (Allen atlas for mouse brain)",
+    "MS08_differential": "Comparing the groups",
+    "MS09_figures": "Making the figures and tables",
+    "MS10_report": "Writing the methods",
+}
+
+
+class MsiError(ValueError):
+    """A problem in plain language."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def home() -> Path:
+    return Path(os.environ.get("COPILOT_HOME") or settings.data_dir.parent)
+
+
+def root() -> Path:
+    return settings.data_dir / "msi"
+
+
+def codebank_dir() -> Path:
+    return Path(os.environ.get("MSI_CODEBANK") or home() / "msi-codebank")
+
+
+def python() -> str | None:
+    for c in (os.environ.get("MSI_PYTHON"), str(home() / "envs" / "msi" / "bin" / "python")):
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def cache_dir() -> Path:
+    return Path(os.environ.get("MSI_CACHE") or home() / "cache" / "msi")
+
+
+def codebank_version() -> str | None:
+    p = codebank_dir() / "msicb" / "__init__.py"
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', p.read_text()) if p.exists() else None
+    return m.group(1) if m else None
+
+
+def references() -> dict:
+    c = cache_dir()
+    return {"lipidmaps": (c / "lipidmaps" / "lipidmaps.parquet").exists(),
+            "swisslipids": (c / "swisslipids" / "swisslipids.parquet").exists(),
+            "hmdb": (c / "hmdb" / "hmdb.parquet").exists(),
+            "allen_atlas": (c / "atlas").is_dir() and any((c / "atlas").rglob("*.json"))}
+
+
+def status() -> dict:
+    why = None
+    if not (codebank_dir() / "scripts" / "run_msi.py").exists():
+        why = (f"The spatial lipidomics code bank is not on this server (looked in {codebank_dir()}): clone "
+               "github.com/N3haRao/msi-codebank there, or set MSI_CODEBANK.")
+    elif not python():
+        why = "The spatial lipidomics Python is not installed: run install/install_msi.sh in the msi code bank."
+    return {"available": why is None, "why": why, "version": codebank_version(), "references": references(),
+            "example": example_status(), "matrices": list(MATRICES), "steps": [{"name": k, "text": v} for k, v in STEP_TEXT.items()]}
+
+
+# ---- Inputs: a folder of imzML files on the server ---------------------------------------------------------
+def _header(p: Path) -> dict:
+    """Polarity, spectrum count and pixel size from the start of the imzML file (no imzML library needed here)."""
+    out = {"polarity": None, "n_spectra": None, "pixel_size_um": None}
+    try:
+        with open(p, "rb") as fh:
+            head = fh.read(200_000).decode("utf-8", "ignore")
+    except OSError:
+        return out
+    if "MS:1000129" in head or "negative scan" in head:
+        out["polarity"] = "negative"
+    elif "MS:1000130" in head or "positive scan" in head:
+        out["polarity"] = "positive"
+    m = re.search(r'<spectrumList[^>]*count="(\d+)"', head)
+    out["n_spectra"] = int(m.group(1)) if m else None
+    m = re.search(r'(?:IMS:1000046|pixel size x|pixel size \(x\))"[^>]*value="([0-9.]+)"', head) or \
+        re.search(r'value="([0-9.]+)"[^>]*(?:IMS:1000046|pixel size x)', head)
+    out["pixel_size_um"] = float(m.group(1)) if m else None
+    return out
+
+
+def _mode_of(name: str, polarity: str | None) -> str:
+    n = name.lower()
+    pol = polarity or ("positive" if re.search(r"(^|[_\-. ])pos(itive)?($|[_\-. ])", n) else
+                       "negative" if re.search(r"(^|[_\-. ])neg(ative)?($|[_\-. ])", n) else "negative")
+    analyte = "metabolite" if re.search(r"(^|[_\-. ])met(abolites?)?($|[_\-. ])", n) else "lipid"
+    return f"{'metabolite_' if analyte == 'metabolite' else ''}{pol}"
+
+
+def slide_key(name: str) -> str:
+    """'slide_e_lip_neg.imzML' and 'slide_e_lip_pos.imzML' -> 'slide_e': files of one slide in different modes."""
+    stem = Path(name).name.rsplit(".", 1)[0]
+    key = MODE_TOKENS.sub(r"\1", stem)
+    key = re.sub(r"[_\-. ]{2,}", "_", key).strip("_-. ")
+    return key or stem
+
+
+def inspect_folder(path: Path) -> dict:
+    """imzML files (up to three folders deep) with their mode and slide, and a sample sheet if there is one."""
+    if not path.is_dir():
+        raise MsiError("Choose a folder that holds the .imzML and .ibd files.")
+    files = []
+    for p in sorted(path.rglob("*")):
+        if p.suffix.lower() != ".imzml" or len(p.relative_to(path).parts) > 4 or any(x.startswith(".") for x in p.relative_to(path).parts):
+            continue
+        ibd = next((q for q in (p.with_suffix(".ibd"), p.with_suffix(".IBD")) if q.exists()), None)
+        h = _header(p)
+        files.append({"rel": str(p.relative_to(path)), "name": p.name, "ibd": ibd is not None,
+                      "size_gb": round(((p.stat().st_size + (ibd.stat().st_size if ibd else 0)) / 1e9), 3),
+                      **h, "mode": _mode_of(str(p.relative_to(path)), h["polarity"]), "slide": slide_key(p.name)})
+    if not files:
+        raise MsiError("No .imzML files in this folder (or the three folders below it).")
+    sheet = None
+    for c in sorted(path.glob("*.csv")) + sorted(path.glob("*.tsv")):
+        try:
+            df = pd.read_csv(c, sep="\t" if c.suffix == ".tsv" else ",", dtype=str, keep_default_na=False)
+        except Exception:  # noqa: BLE001
+            continue
+        if "sample_id" in df.columns and any(col.startswith("imzml_") for col in df.columns):
+            sheet = {"file": c.name, "rows": df.to_dict("records")}
+            break
+    slides = sorted({f["slide"] for f in files})
+    return {"files": files, "slides": slides, "modes": sorted({f["mode"] for f in files}), "sheet": sheet,
+            "missing_ibd": [f["name"] for f in files if not f["ibd"]]}
+
+
+# ---- The example -------------------------------------------------------------------------------------------
+def example_dir() -> Path:
+    return root() / "example"
+
+
+def example_status() -> dict:
+    d = example_dir()
+    return {"ready": (d / "sample_sheet.csv").exists(), "brain": (d / ".brain").exists()}
+
+
+def prepare_example() -> Path:
+    """Synthetic mouse brain sections cut from the Allen atlas (needs the atlas cached), else simple synthetic tissue."""
+    d = example_dir()
+    if (d / "sample_sheet.csv").exists():
+        return d
+    py = python()
+    if not py:
+        raise MsiError(status()["why"] or "The spatial lipidomics code bank is not installed.")
+    tmp = d.with_name("example.tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    brain = references()["allen_atlas"]
+    cmd = [py, str(codebank_dir() / "scripts" / "make_synthetic.py"), "--out", str(tmp), "--modes", "negative,positive"]
+    if brain:
+        cmd += ["--brain", "--cache_dir", str(cache_dir())]
+    p = subprocess.run(cmd, cwd=codebank_dir(), capture_output=True, text=True, timeout=1800)
+    if p.returncode != 0:
+        raise MsiError("Could not make the example data: " + (p.stderr or p.stdout).strip().splitlines()[-1][:300])
+    if brain:
+        (tmp / ".brain").write_text("")
+    shutil.rmtree(d, ignore_errors=True)
+    tmp.rename(d)
+    return d
+
+
+def example_spec() -> dict:
+    """The example's folder and its ready-made setup (the chat still explains it)."""
+    d = prepare_example()
+    info = inspect_folder(d)
+    df = pd.read_csv(d / "sample_sheet.csv", dtype=str, keep_default_na=False)
+    rows = [{"sample_id": r["sample_id"], "group": r["group"], "slide": slide_key(Path(r.get("imzml_negative") or r.get("imzml_positive")).name),
+             "section": int(r["section"])} for r in df.to_dict("records")]
+    brain = example_status()["brain"]
+    return {"folder": str(d), "folder_label": "Example: synthetic mouse brain sections" if brain else "Example: synthetic tissue sections",
+            "files": info["files"], "rows": rows, "control": "control", "case": "case",
+            "species": "mouse" if brain else "", "tissue": "brain" if brain else "", "matrix": "DAN",
+            "pixel_size_um": 100.0 if brain else 50.0,
+            "title": "Example: case vs control" + (" (mouse brain)" if brain else ""),
+            "description": ("Synthetic MALDI-MSI data: 8 coronal mouse brain sections (4 control, 4 case), two per slide, negative "
+                            "and positive ion mode. Planted in case: ceramide x2, BMP/PG x1.8, HexCer x1.6, and a sulfatide "
+                            "down only in white matter.") if brain else
+                           "Synthetic MALDI-MSI data: 8 sections (4 control, 4 case), two per slide, negative and positive mode."}
+
+
+# ---- Setup assistant -----------------------------------------------------------------------------------------
+SETUP_PROMPT = """You set up a spatial lipidomics (MALDI mass spectrometry imaging) analysis on PoleStarAI for a biologist
+with no computational background. The analysis is the lab's tested code bank; you only fill in the sample sheet and a
+few settings. Speak plainly and briefly (2-4 sentences), say what you filled in and ask about anything you could not
+tell. Never invent samples or groups the user did not describe.
+
+You get the imzML files found in the chosen folder (each with its ion mode and its slide: files of the same slide in
+different modes share the slide name), the current setup, and the conversation. Fill in:
+- rows: one per tissue SECTION: sample_id (short, letters/digits/_), group, slide (one of the slide names), section
+  (1, 2, ... counted top to bottom, or left to right, along the slide as it was imaged). A slide holding two sections
+  has two rows with sections 1 and 2. If the user says e.g. "slides E-K each have a control on top and a knockout
+  below", make those rows. If the user describes animals with several sections, use the animal in sample_id.
+- control and case: the two groups to compare (control = the reference, e.g. WT, untreated, vehicle).
+- species and tissue (e.g. mouse, brain: this turns on the Allen mouse brain atlas regions). Empty if not said.
+- matrix: DAN, DHB, CHCA, 9-AA, norharmane, none or unknown.
+- pixel_size_um only if the user says it.
+Keep what the current setup already has unless the user changes it. If something essential is missing (which section
+is which group), ask in 'answer' and leave those rows out rather than guessing."""
+
+SETUP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string"},
+        "rows": {"type": "array", "maxItems": 200, "items": {"type": "object", "properties": {
+            "sample_id": {"type": "string"}, "group": {"type": "string"}, "slide": {"type": "string"},
+            "section": {"type": "integer"}}, "required": ["sample_id", "group", "slide", "section"]}},
+        "control": {"type": "string"}, "case": {"type": "string"},
+        "species": {"type": "string"}, "tissue": {"type": "string"},
+        "matrix": {"type": "string", "enum": [*MATRICES, "none", "unknown"]},
+        "pixel_size_um": {"type": ["number", "null"]},
+        "title": {"type": "string"},
+    },
+    "required": ["answer", "rows", "control", "case", "species", "tissue", "matrix"],
+}
+ID_OK = re.compile(r"[^A-Za-z0-9_.\-]+")
+
+
+def _clean_id(x) -> str:
+    return ID_OK.sub("_", str(x or "").strip()).strip("_")[:40]
+
+
+def assist(spec: dict, messages: list[dict], llm) -> dict:
+    """The setup assistant's turn: an answer and an updated setup (never anything the files do not support)."""
+    files = spec.get("files") or []
+    slides = sorted({f["slide"] for f in files})
+    current = {k: spec.get(k) for k in ("rows", "control", "case", "species", "tissue", "matrix", "pixel_size_um", "title")}
+    user = json.dumps({"files": [{k: f.get(k) for k in ("name", "mode", "slide", "polarity", "n_spectra")} for f in files],
+                       "slides": slides, "current_setup": current,
+                       "conversation": [{"from": m.get("role"), "text": str(m.get("text", ""))[:1500]} for m in messages[-10:]]})
+    try:
+        a = llm.chat_json(SETUP_PROMPT, user, SETUP_SCHEMA, max_tokens=2500)
+    except Exception as e:  # noqa: BLE001
+        return {"answer": f"The setup assistant is not available right now ({e}). You can fill in the table yourself.",
+                "setup": current, "changes": []}
+    rows, seen = [], set()
+    for r in a.get("rows") or []:
+        sid, slide = _clean_id(r.get("sample_id")), str(r.get("slide") or "")
+        if not sid or sid in seen or slide not in slides:
+            continue
+        seen.add(sid)
+        rows.append({"sample_id": sid, "group": _clean_id(r.get("group")), "slide": slide, "section": max(1, int(r.get("section") or 1))})
+    new = dict(current)
+    if rows:
+        new["rows"] = rows
+    for k in ("control", "case", "species", "tissue"):
+        v = _clean_id(a.get(k)) if k in ("control", "case") else str(a.get(k) or "").strip().lower()[:40]
+        if v:
+            new[k] = v
+    if a.get("matrix") in MATRICES or a.get("matrix") == "none":
+        new["matrix"] = a["matrix"]
+    if isinstance(a.get("pixel_size_um"), (int, float)) and 1 <= a["pixel_size_um"] <= 1000:
+        new["pixel_size_um"] = float(a["pixel_size_um"])
+    if str(a.get("title") or "").strip():
+        new["title"] = str(a["title"]).strip()[:80]
+    changes = [k for k in new if new.get(k) != current.get(k)]
+    return {"answer": str(a.get("answer") or "").strip() or "I filled in what I could; please check the table.",
+            "setup": new, "changes": changes}
+
+
+def check(spec: dict) -> dict:
+    """Plain-language checks of a setup before it can start (the code bank checks again in MS01)."""
+    lines: list[dict] = []
+
+    def add(status: str, text: str):
+        lines.append({"status": status, "text": text})
+    files = spec.get("files") or []
+    rows = spec.get("rows") or []
+    slides = {f["slide"] for f in files}
+    if not files:
+        add("fail", "Choose the folder with your imzML files first.")
+    missing = [f["name"] for f in files if not f.get("ibd")]
+    if missing:
+        add("fail", f"These imzML files have no .ibd file next to them: {', '.join(missing[:5])}.")
+    if not rows:
+        add("fail", "The sample table is empty: tell the assistant which section is which sample and group.")
+    ids = [r["sample_id"] for r in rows]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        add("fail", f"Each section needs its own name; repeated: {', '.join(dup)}.")
+    for s in sorted({r["slide"] for r in rows} - slides):
+        add("fail", f"Slide '{s}' has no imzML file in the folder.")
+    for s in sorted(slides):
+        secs = sorted(int(r["section"]) for r in rows if r["slide"] == s)
+        if not secs:
+            add("warn", f"No samples on slide '{s}': its files will not be used.")
+        elif secs != list(range(1, len(secs) + 1)):
+            add("fail", f"Sections on slide '{s}' must be numbered 1, 2, ... (now {', '.join(map(str, secs))}).")
+    groups = sorted({r["group"] for r in rows if r.get("group")})
+    if any(not r.get("group") for r in rows):
+        add("fail", "Every section needs a group.")
+    ctl, case = spec.get("control"), spec.get("case")
+    if len(groups) < 2:
+        add("warn", "Only one group: the run will describe the tissue but not compare groups.")
+    elif ctl not in groups or case not in groups:
+        add("fail", f"Choose the two groups to compare (the groups are {', '.join(groups)}).")
+    n = {g: sum(r["group"] == g for r in rows) for g in groups}
+    if ctl in n and case in n:
+        k = min(n[ctl], n[case])
+        add("pass" if k >= 3 else "warn", f"{n[ctl]} {ctl} and {n[case]} {case} sections"
+            + ("" if k >= 3 else ": below 3 per group the groups are described but not tested"))
+        paired = all(sorted(r["group"] for r in rows if r["slide"] == s) == sorted([ctl, case]) for s in {r["slide"] for r in rows})
+        add("pass", "Every slide holds one section of each group: the groups are compared within slides (paired), which "
+                    "cancels slide-to-slide differences." if paired else
+            "The comparison is unpaired (slides do not each hold one section of each group).")
+    sp, ti = (spec.get("species") or "").lower(), (spec.get("tissue") or "").lower()
+    if sp in ("mouse", "mus musculus") and ("brain" in ti or ti in ("cortex", "hippocampus", "cerebellum", "striatum")):
+        atlas = references()["allen_atlas"]
+        add("pass" if atlas else "warn", "Mouse brain: each section will be registered to the Allen mouse brain atlas, and the "
+            "groups also compared in white matter, cortex, hippocampus and other regions (coronal sections)."
+            + ("" if atlas else " The atlas is not cached yet; it will be downloaded on first use."))
+    else:
+        add("pass", "Regions: the whole section plus tissue territories found in the data"
+                    + (" (the Allen atlas regions are for mouse brain)" if sp or ti else
+                       ". Tell the assistant the species and tissue: for mouse brain the Allen atlas regions are used too."))
+    if not spec.get("matrix") or spec.get("matrix") == "unknown":
+        add("warn", "Matrix not given: matrix ions are not removed from the tissue signal (say e.g. 'DAN' or 'DHB').")
+    modes = sorted({f["mode"] for f in files})
+    if modes:
+        add("pass", f"Ion modes: {', '.join(m.replace('_', ' ') for m in modes)}; each is analysed on its own.")
+    return {"ok": not any(l["status"] == "fail" for l in lines), "lines": lines}
+
+
+# ---- Jobs -------------------------------------------------------------------------------------------------
+def _job_dir(job_id: str) -> Path:
+    if not job_id or any(ch not in "0123456789abcdef-" for ch in job_id):
+        raise KeyError(job_id)
+    d = root() / "jobs" / job_id
+    if not (d / "job.json").exists():
+        raise KeyError(job_id)
+    return d
+
+
+def run_dir(d: Path) -> Path | None:
+    runs = sorted(p for p in (d / "runs").iterdir() if p.is_dir()) if (d / "runs").exists() else []
+    return runs[-1] if runs else None
+
+
+class MsiManager:
+    def __init__(self) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="msi")
+        self._procs: dict[str, subprocess.Popen] = {}
+        self._lock = threading.Lock()
+
+    def load(self, job_id: str) -> dict:
+        return json.loads((_job_dir(job_id) / "job.json").read_text())
+
+    def _save(self, job: dict) -> None:
+        d = root() / "jobs" / job["id"]
+        (d / "job.json.tmp").write_text(json.dumps(job, indent=2))
+        (d / "job.json.tmp").replace(d / "job.json")
+
+    def _update(self, job_id: str, **fields) -> dict:
+        with self._lock:
+            job = self.load(job_id)
+            job.update(fields)
+            self._save(job)
+            return job
+
+    def all(self) -> list[dict]:
+        r = root() / "jobs"
+        if not r.exists():
+            return []
+        return [json.loads((d / "job.json").read_text()) for d in sorted(r.iterdir(), reverse=True) if (d / "job.json").exists()]
+
+    def recover(self) -> None:
+        for j in self.all():
+            if j["status"] not in FINAL:
+                self._update(j["id"], status="interrupted", finished=_now(), error="The site was stopped while this analysis was running. Start it again.")
+
+    def start(self, spec: dict) -> dict:
+        chk = check(spec)
+        if not chk["ok"]:
+            raise MsiError(" ".join(l["text"] for l in chk["lines"] if l["status"] == "fail"))
+        folder = Path(spec["folder"])
+        files = spec["files"]
+        modes = sorted({f["mode"] for f in files})
+        job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+        d = root() / "jobs" / job_id
+        d.mkdir(parents=True)
+        by_slide_mode = {(f["slide"], f["mode"]): str((folder / f["rel"]).resolve()) for f in files}
+        sp, ti = (spec.get("species") or "").strip().lower(), (spec.get("tissue") or "").strip().lower()
+        with open(d / "sample_sheet.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["sample_id", "group", "slide", "section"] + (["species"] if sp else []) + (["tissue"] if ti else [])
+                       + [f"imzml_{m}" for m in modes])
+            for r in spec["rows"]:
+                w.writerow([r["sample_id"], r["group"], r["slide"], int(r["section"])] + ([sp] if sp else []) + ([ti] if ti else [])
+                           + [by_slide_mode.get((r["slide"], m), "") for m in modes])
+        mat = spec.get("matrix")
+        params = {"run_name": _clean_id(spec.get("title") or f"{spec.get('case')}_vs_{spec.get('control')}") or "msi",
+                  "sample_sheet": str(d / "sample_sheet.csv"), "data_dir": str(folder), "cache_dir": str(cache_dir()),
+                  "modes": {m: {"polarity": "positive" if m.endswith("positive") else "negative",
+                                "analyte": "metabolite" if m.startswith("metabolite") else "lipid"} for m in modes},
+                  "design": {"control": spec.get("control"), "case": spec.get("case")},
+                  "acquisition": {"matrix_formula": MATRICES.get(mat), "pixel_size_um": spec.get("pixel_size_um") or None}}
+        import yaml
+        (d / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
+        job = {"id": job_id, "kind": "msi", "status": "queued", "created": _now(), "started": None, "finished": None, "error": None,
+               "title": (spec.get("title") or f"{spec.get('case')} vs {spec.get('control')}").strip()[:80],
+               "description": spec.get("description") or "", "folder": str(folder), "folder_label": spec.get("folder_label"),
+               "modes": modes, "rows": spec["rows"], "control": spec.get("control"), "case": spec.get("case"),
+               "species": sp, "tissue": ti, "matrix": mat, "transcript": spec.get("transcript") or [],
+               "codebank_version": codebank_version()}
+        self._save(job)
+        self._pool.submit(self._run, job_id)
+        return job
+
+    def _run(self, job_id: str) -> None:
+        d = root() / "jobs" / job_id
+        if self.load(job_id)["status"] == "cancelled":
+            return
+        py = python()
+        if not py:
+            self._update(job_id, status="failed", finished=_now(), error=status()["why"])
+            return
+        self._update(job_id, status="running", started=_now())
+        cmd = [py, str(codebank_dir() / "scripts" / "run_msi.py"), "--config", str(d / "params.yaml"), "--outdir", str(d / "runs")]
+        try:
+            with open(d / "console.log", "w") as log:
+                env = dict(os.environ, PYTHONPATH=str(codebank_dir()), MPLBACKEND="Agg")
+                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=codebank_dir(), start_new_session=True, env=env)
+                self._procs[job_id] = proc
+                code = proc.wait()
+        finally:
+            self._procs.pop(job_id, None)
+        if self.load(job_id)["status"] == "cancelled":
+            self._update(job_id, finished=_now())
+            return
+        rd = run_dir(d)
+        st = _json(rd / "run_status.json").get("state") if rd else None
+        ok = code == 0 and st == "done"
+        self._update(job_id, status="success" if ok else "failed", finished=_now(), exit_code=code,
+                     error=None if ok else failure_text(d))
+
+    def cancel(self, job_id: str) -> dict:
+        job = self.load(job_id)
+        if job["status"] in FINAL:
+            return job
+        proc = self._procs.get(job_id)
+        self._update(job_id, status="cancelled", finished=_now(), error="Cancelled.")
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        return self.load(job_id)
+
+
+msi_jobs = MsiManager()
+
+
+def _json(p: Path | None, default=None):
+    try:
+        return json.loads(Path(p).read_text()) if p else (default if default is not None else {})
+    except (OSError, ValueError):
+        return default if default is not None else {}
+
+
+def failure_text(d: Path) -> str:
+    rd = run_dir(d)
+    if rd:
+        v = _json(rd / "MS01_validate_inputs" / "validation.json")
+        if v.get("errors"):
+            return " ".join(v["errors"])
+        stt = _json(rd / "run_status.json")
+        step = stt.get("failed_step")
+        if step and (rd / "logs" / f"{step}.log").exists():
+            lines = [l for l in (rd / "logs" / f"{step}.log").read_text(errors="ignore").splitlines() if "ERROR" in l]
+            if lines:
+                return f"{STEP_TEXT.get(step, step)} failed: " + lines[-1].split("ERROR", 1)[-1].strip(" :")
+    tail = (d / "console.log").read_text(errors="ignore").strip().splitlines()[-3:] if (d / "console.log").exists() else []
+    return " ".join(tail)[-400:] or "The analysis stopped."
+
+
+def progress(d: Path, job: dict) -> list[dict]:
+    rd = run_dir(d)
+    st = _json(rd / "run_status.json") if rd else {}
+    done = set(st.get("done") or [])
+    out = []
+    for name, text in STEP_TEXT.items():
+        s = "done" if name in done else "running" if st.get("current_step") == name and job["status"] == "running" else \
+            "failed" if st.get("failed_step") == name else "waiting"
+        out.append({"name": name, "text": text, "status": s, "seconds": st.get(f"seconds_{name}")})
+    return out
+
+
+# ---- Results ------------------------------------------------------------------------------------------------
+def _rd(job_id: str) -> Path:
+    rd = run_dir(_job_dir(job_id))
+    if not rd:
+        raise KeyError(job_id)
+    return rd
+
+
+def _csv(p: Path) -> pd.DataFrame | None:
+    try:
+        return pd.read_csv(p, keep_default_na=False, na_values=[""]) if p.exists() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _truthy(s: pd.Series) -> pd.Series:
+    return s.astype(str).isin(["True", "true", "1"])
+
+
+def _r(v, d=4):
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, str) and v in ("True", "False"):
+        return v == "True"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None if v is None or (isinstance(v, float) and np.isnan(v)) else v
+    if not np.isfinite(f):
+        return None
+    return float(f"{f:.{d}g}")
+
+
+def headline(rd: Path, job: dict) -> list[str]:
+    s = _json(rd / "run_summary.json")
+    design = s.get("design") or _json(rd / "MS01_validate_inputs" / "design.json")
+    out = []
+    n = design.get("n_per_group") or {}
+    if n:
+        out.append(f"{sum(n.values())} sections ({', '.join(f'{v} {k}' for k, v in n.items())}), "
+                   + (f"compared within slides (paired)" if design.get("paired") else "compared unpaired") + ".")
+    reg = _json(rd / "MS07_regions" / "summary.json")
+    if reg.get("method") == "atlas":
+        out.append(f"Registered to the Allen mouse brain atlas: {reg.get('registered_ok', 0)} of {reg.get('sections', 0)} sections.")
+    for m, v in (s.get("modes") or {}).items():
+        d = v.get("differential") or {}
+        a = v.get("annotation") or {}
+        out.append(f"{m.replace('_', ' ').capitalize()} mode: {v.get('peaks', {}).get('peaks', '?')} peaks, {a.get('named', '?')} named; "
+                   f"{d.get('significant_peaks_whole', 0)} change significantly in the whole section"
+                   + (f", {d.get('significant_peaks_any_region', 0)} in at least one region" if d.get("regions", 0) > 1 else "")
+                   + (f"; {d['normalisation_dependent']} flagged to check (normalisation)" if d.get("normalisation_dependent") else "") + ".")
+    return out
+
+
+def overview(job_id: str) -> dict:
+    d = _job_dir(job_id)
+    job = msi_jobs.load(job_id)
+    rd = run_dir(d)
+    out = {"job": job, "progress": progress(d, job), "status": status(), "done": job["status"] == "success"}
+    if not rd:
+        return out
+    design = _json(rd / "MS01_validate_inputs" / "design.json")
+    val = _json(rd / "MS01_validate_inputs" / "validation.json")
+    out.update(design=design, warnings=val.get("warnings") or [], run=rd.name)
+    modes = []
+    for m in job.get("modes") or []:
+        rec = {"mode": m}
+        sec = _csv(rd / "MS02_tissue_qc" / m / "sections.csv")
+        if sec is not None:
+            rec["sections"] = [{k: _r(v) for k, v in r.items()} for r in sec.to_dict("records")]
+            rec["section_figures"] = sorted(str(p.relative_to(rd)) for p in (rd / "MS02_tissue_qc" / m / "figures").glob("sections_*.png"))
+        rec["mass_accuracy"] = _json(rd / "MS02_tissue_qc" / m / "mass_accuracy.json")
+        regs = _json(rd / "MS07_regions" / m / "regions.json")
+        rec["regions"] = [{"name": r["name"], "kind": r["kind"], "label": r.get("label", r["name"]),
+                           "sections": len(r.get("pixels_per_section") or {})} for r in regs.get("regions") or []]
+        reg = _csv(rd / "MS07_regions" / m / "registration.csv")
+        if reg is not None:
+            rec["registration"] = [{k: _r(v) for k, v in r.items()} for r in reg.to_dict("records")]
+            rec["registration_figures"] = sorted(str(p.relative_to(rd)) for p in (rd / "MS07_regions" / m / "figures").glob("registration_*.png"))
+        terr = _csv(rd / "MS06_spatial" / m / "territories.csv")
+        if terr is not None:
+            rec["territories"] = [{k: _r(v) for k, v in r.items() if not str(k).startswith("NMF")} for r in terr.to_dict("records")]
+        figd = rd / "MS09_figures" / m / "figures"
+        legends = _json(figd / "legends.json")
+        rec["figures"] = [{"file": f"MS09_figures/{m}/figures/{x['file']}", "pdf": f"MS09_figures/{m}/figures/{Path(x['file']).with_suffix('.pdf')}",
+                           "kind": x.get("kind"), "legend": legends.get(x["file"], "")} for x in _json(figd / "index.json", [])]
+        for step, sub in (("MS02_tissue_qc", ""), ("MS06_spatial", ""), ("MS07_regions", "")):
+            leg = _json(rd / step / m / "figures" / "legends.json")
+            for f, t in leg.items():
+                if step == "MS02_tissue_qc" and f.startswith(("sections_", "mean_spectra_")):
+                    continue
+                if step == "MS07_regions" and f.startswith("registration_"):
+                    continue
+                rec["figures"].append({"file": f"{step}/{m}/figures/{f}", "pdf": f"{step}/{m}/figures/{Path(f).with_suffix('.pdf')}",
+                                       "kind": "qc", "legend": t})
+        rec["tables"] = {k: f"MS09_figures/{m}/tables/{k}.csv" for k in ("peaks_whole", "peaks_all_regions", "classes", "sections")
+                         if (rd / "MS09_figures" / m / "tables" / f"{k}.csv").exists()}
+        if (rd / "MS09_figures" / m / "tables" / "supplementary_tables.xlsx").exists():
+            rec["excel"] = f"MS09_figures/{m}/tables/supplementary_tables.xlsx"
+        rec["summary"] = (_json(rd / "run_summary.json").get("modes") or {}).get(m, {})
+        modes.append(rec)
+    out["modes"] = modes
+    out["headline"] = headline(rd, job)
+    if (rd / "MS10_report" / "methods.md").exists():
+        out["methods_md"] = (rd / "MS10_report" / "methods.md").read_text()
+    return out
+
+
+def peaks_table(job_id: str, mode: str, region: str = "whole", q: str = "", only_significant: bool = False,
+                limit: int = 500) -> dict:
+    rd = _rd(job_id)
+    P = _csv(rd / "MS08_differential" / mode / "results_peaks.csv")
+    if P is None:
+        return {"rows": [], "total": 0}
+    P = P[P["region"] == region]
+    P = P[~_truthy(P["is_isotope"])] if "is_isotope" in P else P
+    if q:
+        P = P[P["label"].astype(str).str.contains(q, case=False, regex=False) | P["mz"].astype(str).str.startswith(q)]
+    if only_significant:
+        P = P[_truthy(P["significant"])]
+    P = P.assign(_s=P["q"].fillna(2)).sort_values(["_s", "p"])
+    cols = [c for c in ["peak_id", "mz", "label", "lipid_class", "log2fc", "ci_low", "ci_high", "p", "q", "significant",
+                        "normalisation_check", "log2fc_median", "mean_control", "mean_case", "in_family", "ppm_error"] if c in P]
+    rows = [{c: _r(v) if c not in ("label", "lipid_class", "peak_id", "normalisation_check") else (None if pd.isna(v) else v)
+             for c, v in r.items()} for r in P[cols].head(limit).to_dict("records")]
+    for r in rows:
+        r["significant"] = str(r.get("significant")) in ("True", "1", "1.0")
+    return {"rows": rows, "total": int(len(P))}
+
+
+def chart(job_id: str, name: str, mode: str, region: str = "whole") -> dict:
+    """Chart specs for the interactive charts (frontend Chart.tsx)."""
+    rd = _rd(job_id)
+    job = msi_jobs.load(job_id)
+    ctl, case = job.get("control"), job.get("case")
+    if name == "volcano":
+        P = _csv(rd / "MS08_differential" / mode / "results_peaks.csv")
+        if P is None:
+            return {"type": "message", "text": "No results yet."}
+        P = P[(P["region"] == region) & _truthy(P["in_family"])].dropna(subset=["log2fc", "p"])
+        sig = _truthy(P["significant"])
+        differs = P.get("normalisation_check", pd.Series("", index=P.index)).astype(str).eq("differs")
+        grp = np.where(~sig, 3, np.where(differs, 2, np.where(P["log2fc"] > 0, 0, 1)))
+        y = -np.log10(P["p"].clip(lower=1e-300))
+        order = np.argsort(P["p"].to_numpy())
+        lab = [i for i in order if sig.to_numpy()[i]][:12]
+        line = -np.log10(P.loc[sig, "p"].max()) if sig.any() else None
+        return {"type": "scatter", "x": [_r(v) for v in P["log2fc"]], "y": [_r(v) for v in y], "group": grp.tolist(),
+                "groups": [{"name": f"higher in {case}", "color": "#D55E00"}, {"name": f"lower in {case}", "color": "#0072B2"},
+                           {"name": "significant, check normalisation", "color": "#CC79A7"}, {"name": "not significant", "color": "#9a9a9a"}],
+                "label": P["label"].astype(str).tolist(), "labelled": [int(i) for i in lab],
+                "fields": [{"name": "m/z", "values": [_r(v, 7) for v in P["mz"]]},
+                           {"name": "log2 fold change", "values": [_r(v) for v in P["log2fc"]]},
+                           {"name": "q (FDR)", "values": [_r(v) for v in P["q"]]},
+                           {"name": "under median normalisation", "values": [_r(v) for v in P.get("log2fc_median", P["log2fc"])]},
+                           {"name": "class", "values": P["lipid_class"].fillna("").astype(str).tolist()}],
+                "xLabel": f"log2 fold change ({case} / {ctl})", "yLabel": "−log10 P", "vLines": [0],
+                "hLines": [_r(line)] if line is not None else []}
+    if name == "classes":
+        C = _csv(rd / "MS08_differential" / mode / "results_classes.csv")
+        if C is None or not len(C):
+            return {"type": "message", "text": "No lipid class results (too few named lipids in a class)."}
+        C = C[C["feature"].astype(str).str.startswith(("class:", "ratio:"))]
+        allr = list(dict.fromkeys(C["region"]))
+        regs = (["whole"] if "whole" in allr else []) + [r for r in allr if r != "whole" and not re.fullmatch(r"T\d+", r)][:3]
+        regs = regs if len(regs) > 1 else allr[:4]
+        feats = list(dict.fromkeys(C.loc[C["region"] == "whole", "feature"])) or list(dict.fromkeys(C["feature"]))
+        series, tips = [], []
+        for i, rg in enumerate(regs):
+            g = C[C["region"] == rg].set_index("feature").reindex(feats)
+            series.append({"name": rg.replace("_", " "), "values": [_r(v) for v in g["log2fc"]]})
+        for f in feats:
+            row = []
+            for rg in regs:
+                g = C[(C["region"] == rg) & (C["feature"] == f)]
+                row.append("" if not len(g) else f"{rg}: log2FC {_r(g['log2fc'].iloc[0], 3)} "
+                           f"(95% CI {_r(g['ci_low'].iloc[0], 3)} to {_r(g['ci_high'].iloc[0], 3)}), q {_r(g['q'].iloc[0], 2)}")
+            tips.append(row)
+        return {"type": "bar", "orientation": "h", "categories": [f.split(":", 1)[1] for f in feats], "series": series,
+                "tooltips": tips, "refLines": [0], "xLabel": f"log2 fold change ({case} / {ctl})"}
+    if name == "region_heatmap":
+        P = _csv(rd / "MS08_differential" / mode / "results_peaks.csv")
+        if P is None:
+            return {"type": "message", "text": "No results yet."}
+        P = P[_truthy(P["in_family"])]
+        top = P[P["region"] == "whole"].assign(_s=lambda x: x["q"].fillna(2)).sort_values(["_s", "p"]).head(25)
+        regs = list(dict.fromkeys(P["region"]))
+        sub = P[P["peak_id"].isin(top["peak_id"])]
+        H = sub.pivot_table(index="label", columns="region", values="log2fc").reindex(index=top["label"].unique(), columns=regs)
+        Q = sub.pivot_table(index="label", columns="region", values="q").reindex(index=H.index, columns=regs)
+        txt = [["*" if np.isfinite(q) and q < 0.05 else "" for q in row] for row in Q.to_numpy()]
+        lim = float(np.nanmax(np.abs(H.to_numpy()))) if H.size and np.isfinite(H.to_numpy()).any() else 1
+        return {"type": "heatmap", "rows": H.index.tolist(), "cols": [r.replace("_", " ") for r in regs],
+                "values": [[_r(v) for v in row] for row in H.to_numpy()], "scale": "diverging", "zMin": -lim, "zMax": lim,
+                "zLabel": f"log2 fold change ({case} / {ctl})", "valueText": txt,
+}
+    if name == "sections_pca":
+        S = _csv(rd / "MS09_figures" / mode / "figures" / "source_data" / "sections_pca.csv")
+        if S is None:
+            return {"type": "message", "text": "No PCA (too few sections or peaks)."}
+        gs = [g for g in [ctl, case] if g in set(S["group"])] + sorted(set(S["group"]) - {ctl, case})
+        cols = ["#0072B2", "#D55E00", "#009E73", "#CC79A7"]
+        return {"type": "scatter", "x": [_r(v) for v in S["PC1"]], "y": [_r(v) for v in S["PC2"]],
+                "group": [gs.index(g) for g in S["group"]], "groups": [{"name": g, "color": cols[i % 4]} for i, g in enumerate(gs)],
+                "label": S["unit"].astype(str).tolist(), "labelled": list(range(len(S))), "radius": 6,
+                "xLabel": "PC1", "yLabel": "PC2"}
+    raise KeyError(name)
+
+
+# ---- Images: ion images and region maps, as small indexed images per section ---------------------------------
+def _encode(img: np.ndarray) -> str:
+    return base64.b64encode(np.ascontiguousarray(img, dtype=np.uint8).tobytes()).decode()
+
+
+def _section_images(x, y, sec, values, names) -> list[dict]:
+    out = []
+    for k, name in enumerate(names):
+        sel = sec == k
+        if not sel.any():
+            continue
+        xs, ys = x[sel], y[sel]
+        w, h = int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
+        img = np.full((h, w), 255, np.uint8)
+        img[ys - ys.min(), xs - xs.min()] = values[sel]
+        out.append({"name": str(name), "width": w, "height": h, "data": _encode(img)})
+    return out
+
+
+def ion_image_index(job_id: str, mode: str) -> dict:
+    rd = _rd(job_id)
+    p = rd / "MS09_figures" / mode / "ion_images.npz"
+    if not p.exists():
+        return {"peaks": []}
+    z = np.load(p, allow_pickle=False)
+    peaks = [{"i": i, "peak_id": str(z["peaks"][i]), "label": str(z["labels"][i]), "mz": _r(z["mz"][i], 7),
+              "log2fc": _r(z["log2fc"][i]) if "log2fc" in z else None, "q": _r(z["q"][i]) if "q" in z else None,
+              "max": _r(z["scale_max"][i])} for i in range(len(z["peaks"]))]
+    return {"peaks": peaks, "sections": [str(s) for s in z["sections"]], "groups": [str(g) for g in z["groups"]],
+            "pixel_size_um": _r(z["pixel_size_um"]) if "pixel_size_um" in z else None}
+
+
+def ion_image(job_id: str, mode: str, i: int) -> dict:
+    rd = _rd(job_id)
+    z = np.load(rd / "MS09_figures" / mode / "ion_images.npz", allow_pickle=False)
+    if not 0 <= i < len(z["peaks"]):
+        raise KeyError(i)
+    v = np.minimum(z["values"][i], 254).astype(np.uint8)          # 255 = no pixel
+    secs = _section_images(z["x"], z["y"], z["section"], v, z["sections"])
+    grp = dict(zip([str(s) for s in z["sections"]], [str(g) for g in z["groups"]]))
+    for s in secs:
+        s["group"] = grp.get(s["name"])
+    return {"peak": str(z["peaks"][i]), "label": str(z["labels"][i]), "max": _r(z["scale_max"][i]), "sections": secs,
+            "pixel_size_um": _r(z["pixel_size_um"]) if "pixel_size_um" in z else None}
+
+
+def region_map(job_id: str, mode: str, kind: str) -> dict:
+    """kind: territory | atlas. Categories per pixel (255 = none)."""
+    rd = _rd(job_id)
+    px = pd.read_csv(rd / "MS06_spatial" / mode / "pixels.csv.gz", index_col=0, usecols=lambda c: c in ("pixel", "sample_id", "group", "x", "y", "territory"))
+    reg = pd.read_csv(rd / "MS07_regions" / mode / "regions.csv.gz", index_col=0, keep_default_na=False)
+    col = "territory" if kind == "territory" else "atlas"
+    if col not in reg:
+        return {"categories": [], "sections": []}
+    lab = reg[col].reindex(px.index).fillna("").astype(str)
+    if kind == "territory":                         # show territories on every pixel, not only the eroded core
+        lab = px["territory"].astype(str) if "territory" in px else lab
+    order = [r["name"] for r in _json(rd / "MS07_regions" / mode / "regions.json").get("regions", [])]
+    cats = sorted({c for c in lab if c}, key=lambda c: (order.index(c) if c in order else 999, len(c), c))
+    code = {c: i for i, c in enumerate(cats)}
+    v = np.array([code.get(c, 254) for c in lab], np.uint8)
+    design = _json(rd / "MS01_validate_inputs" / "design.json")
+    rank = {design.get("control"): 0, design.get("case"): 1}
+    first = px.drop_duplicates("sample_id").set_index("sample_id")["group"]
+    order = sorted(first.index, key=lambda s: (rank.get(first[s], 9), s))
+    sec = pd.Categorical(px["sample_id"], categories=order).codes
+    secs = _section_images(px["x"].to_numpy(), px["y"].to_numpy(), sec, v, order)
+    for s in secs:
+        s["group"] = first.get(s["name"])
+    return {"categories": [c.replace("_", " ") for c in cats], "sections": secs}
+
+
+def safe_file(job_id: str, rel: str) -> Path:
+    rd = _rd(job_id)
+    p = (rd / rel).resolve()
+    if rd.resolve() not in p.parents or not p.is_file() or p.suffix.lower() not in {".png", ".pdf", ".csv", ".xlsx", ".md", ".json", ".gz"}:
+        raise KeyError(rel)
+    return p
+
+
+def bundle(job_id: str) -> Path:
+    """Figures, tables, methods and settings (not the big pixel matrices)."""
+    d = _job_dir(job_id)
+    rd = _rd(job_id)
+    out = d / "results.zip"
+    import zipfile
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in rd.rglob("*"):
+            if p.is_file() and p.suffix.lower() in {".png", ".pdf", ".csv", ".xlsx", ".md", ".json", ".yaml"} and p.stat().st_size < 50e6:
+                z.write(p, Path("spatial_lipidomics") / p.relative_to(rd))
+    return out
+
+
+# ---- Results chat ------------------------------------------------------------------------------------------
+CHAT_PROMPT = """You answer questions about one finished spatial lipidomics (MALDI-MSI) analysis made with the lab's code
+bank, for a biologist without a computational background. Answer only from the results given; give numbers exactly as
+written there with the lipid and region they belong to. Sections (or animals), never pixels, are the replicates. A
+lipid counts as changed only if q < 0.05 in that region. If a result has normalisation_check = "differs", say that it
+may be a side effect of normalisation (another abundant lipid changed) and should be checked. Names marked * are
+ambiguous (several lipids fit the mass). If the results do not answer the question, say so and say which tab shows
+it (Overview, Results, Ion images, Regions, Lipid classes, Figures & downloads). Keep answers short (1-5 sentences)
+and plain. Do not present background knowledge as a result; if you add some, say it is background."""
+
+CHAT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"},
+                                                "files": {"type": "array", "items": {"type": "string"}, "maxItems": 6}},
+               "required": ["answer", "files"]}
+
+
+def chat_context(job_id: str, question: str = "") -> dict:
+    rd = _rd(job_id)
+    job = msi_jobs.load(job_id)
+    design = _json(rd / "MS01_validate_inputs" / "design.json")
+    ctx = {"title": job.get("title"), "description": job.get("description"), "control": job.get("control"), "case": job.get("case"),
+           "species": design.get("species"), "tissue": design.get("tissue_type"), "paired": design.get("paired"),
+           "sections_per_group": design.get("n_per_group"), "headline": headline(rd, job),
+           "warnings": (_json(rd / "MS01_validate_inputs" / "validation.json").get("warnings") or [])[:6]}
+    reg = _json(rd / "MS07_regions" / "summary.json")
+    ctx["regions_method"] = reg.get("method")
+    modes = {}
+    words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9/:;\-]{1,15}", question)]
+    for m in job.get("modes") or []:
+        P = _csv(rd / "MS08_differential" / m / "results_peaks.csv")
+        if P is None:
+            continue
+        P = P[_truthy(P["in_family"])]
+        rec = {}
+        for rg, g in P.groupby("region", sort=False):
+            g = g.assign(_s=g["q"].fillna(2)).sort_values(["_s", "p"])
+            sig = g[_truthy(g["significant"])]
+            rec[rg] = {"significant": int(len(sig)), "tested": int(len(g)),
+                       "top": [{"lipid": r["label"], "log2fc": _r(r["log2fc"], 3), "q": _r(r["q"], 2),
+                                "normalisation_check": r.get("normalisation_check") or ""} for _, r in g.head(8 if rg == "whole" else 4).iterrows()]}
+        asked = P[P["label"].astype(str).str.lower().apply(lambda s: any(w in s for w in words if len(w) > 2))] if words else P.iloc[0:0]
+        if len(asked):
+            rec["asked_about"] = [{"lipid": r["label"], "region": r["region"], "log2fc": _r(r["log2fc"], 3), "q": _r(r["q"], 2),
+                                   "normalisation_check": r.get("normalisation_check") or ""} for _, r in asked.head(30).iterrows()]
+        C = _csv(rd / "MS08_differential" / m / "results_classes.csv")
+        if C is not None and len(C):
+            rec["classes_whole"] = [{"class": r["feature"].split(":", 1)[-1], "log2fc": _r(r["log2fc"], 3), "q": _r(r["q"], 2)}
+                                    for _, r in C[C["region"] == "whole"].iterrows()]
+        T = _csv(rd / "MS06_spatial" / m / "territories.csv")
+        if T is not None:
+            rec["territories"] = [{"territory": r["territory"], "pixels": int(r["n_pixels"]), "top_lipids": r.get("top_peaks"),
+                                   "balanced_between_groups": r.get("balanced")} for _, r in T.iterrows()]
+        R = _csv(rd / "MS07_regions" / m / "registration.csv")
+        if R is not None:
+            rec["atlas_registration"] = [{"section": r["sample_id"], "ok": r["ok"], "dice": _r(r["dice"], 2),
+                                          "bregma_mm": _r(r["ap_bregma_mm"], 3)} for _, r in R.iterrows()]
+        modes[m] = rec
+    ctx["modes"] = modes
+    s = json.dumps(ctx, default=str)
+    while len(s) > 16000 and any(len((v.get("whole") or {}).get("top", [])) > 3 for v in modes.values()):
+        for v in modes.values():
+            for rg in list(v):
+                if isinstance(v[rg], dict) and v[rg].get("top"):
+                    v[rg]["top"] = v[rg]["top"][:max(3, len(v[rg]["top"]) - 2)]
+        s = json.dumps(ctx, default=str)
+    return ctx
+
+
+def _chat_path(job_id: str) -> Path:
+    return _job_dir(job_id) / "chat.json"
+
+
+def transcript(job_id: str) -> list:
+    p = _chat_path(job_id)
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+def chat(job_id: str, question: str, llm) -> dict:
+    t = transcript(job_id)
+    t.append({"role": "user", "text": question, "at": _now()})
+    try:
+        ctx = chat_context(job_id, question)
+        hist = [{"from": m["role"], "text": m["text"][:400]} for m in t[-5:-1] if m["role"] in ("user", "assistant")]
+        a = llm.chat_json(CHAT_PROMPT, json.dumps({"results": ctx, "earlier": hist, "question": question}, default=str),
+                          CHAT_SCHEMA, max_tokens=700)
+        from .singlecell import dedupe_answer
+        t.append({"role": "assistant", "text": dedupe_answer(str(a.get("answer") or "").strip()) or "Sorry, I have no answer.",
+                  "files": [str(f) for f in a.get("files") or []][:6], "model": getattr(llm, "name", None), "at": _now()})
+    except KeyError:
+        t.append({"role": "assistant", "text": "The results are not ready yet; ask again when the analysis has finished.", "at": _now()})
+    except Exception as e:  # noqa: BLE001
+        t.append({"role": "assistant", "text": f"The assistant is not available right now ({e}). The results are in the tabs.", "at": _now()})
+    _chat_path(job_id).write_text(json.dumps(t, indent=1))
+    return {"transcript": t}
+
+
+def reset_chat(job_id: str) -> dict:
+    _chat_path(job_id).unlink(missing_ok=True)
+    return {"transcript": []}
