@@ -667,6 +667,8 @@ export const api = {
     compare: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
       request<{ text: string; actions: CopilotAction[]; model: string | null }>("/api/copilot/compare", json({ message, page, history, model })),
     compareStart: (runs: string[]) => request<{ id: string }>("/api/copilot/compare/start", json({ runs })),
+    explain: (body: { title: string; caption: string; summary: string; page: string; model: ChatModelId }) =>
+      request<{ text: string; model: string | null }>("/api/copilot/explain", json(body)),
   },
 };
 
