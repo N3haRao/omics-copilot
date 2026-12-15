@@ -423,3 +423,21 @@ body.copilot-open .page { max-width: min(1120px, calc(100vw - var(--dock-w) - 40
 .figure-grid .figure-card img { width: 100%; height: 220px; object-fit: contain; background: #fff; border-radius: 8px; }
 .figure-grid figcaption { max-height: 7.5em; overflow: auto; }
 tr.sig td:first-child { font-weight: 600; }
+
+/* Home: ask PoleStarAI */
+.home-ask { background: linear-gradient(135deg, var(--accent-soft), var(--surface-2)); border: 1px solid var(--border); border-radius: 22px;
+  padding: 26px 28px 22px; margin-bottom: 26px; }
+.home-ask h1 { margin: 0 0 6px; }
+.home-ask > p { margin: 0 0 14px; max-width: 760px; }
+.home-ask-box { display: flex; gap: 10px; align-items: stretch; }
+.home-ask-box textarea { flex: 1; font-size: 1.02rem; padding: 12px 14px; border-radius: 14px; resize: vertical; min-height: 56px; }
+.home-ask-box button { padding: 0 20px; border-radius: 14px; white-space: nowrap; }
+.home-starters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.home-starters .example { width: auto; }
+.home-or { font-size: 1.05rem; margin: 0 0 4px; color: var(--muted); font-weight: 600; }
+.explain-btn { white-space: nowrap; }
+@media (max-width: 700px) { .home-ask { padding: 18px; } .home-ask-box { flex-direction: column; } .home-ask-box button { padding: 10px; } }
+.home-starters .example { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 999px;
+  padding: 7px 14px; font-weight: 500; font-size: 0.9rem; }
+.home-starters .example:hover { border-color: var(--accent); color: var(--accent); }
+.home-ask-box textarea { font-family: inherit; }
