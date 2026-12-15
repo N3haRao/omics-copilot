@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
-from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, plots, report, results, secrets_store, server_files, singlecell, uploads
+from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, msi, plots, report, results, secrets_store, server_files, singlecell, uploads
 from .config import settings
 from .jobs import jobs
 from .chat import model as chat_model
@@ -37,10 +37,12 @@ async def lifespan(app: FastAPI):
     fastq.fastq_jobs.recover()
     singlecell.root().mkdir(parents=True, exist_ok=True)
     singlecell.sc_jobs.recover()
+    (msi.root() / "jobs").mkdir(parents=True, exist_ok=True)
+    msi.msi_jobs.recover()
     yield
 
 
-app = FastAPI(title="Omics Copilot", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="PoleStarAI", version="0.1.0", lifespan=lifespan)
 
 
 def _not_found(what: str):
@@ -969,6 +971,7 @@ def comparison_report_pdf(cid: str):
 def data_types() -> list[dict]:
     """The kinds of data the site analyses, for the home page."""
     sc = singlecell.status()
+    ms = msi.status()
     return [
         {"id": "bulk", "title": "Bulk RNA-seq", "status": "ready", "path": "/bulk",
          "description": "Counts tables, GEO datasets or raw FASTQ files: QC, PCA, DESeq2, pathways, splicing and isoforms, comparisons of studies.",
@@ -976,8 +979,9 @@ def data_types() -> list[dict]:
         {"id": "scrna", "title": "Single-cell RNA-seq", "status": "ready" if sc["available"] else "not_installed", "path": "/sc",
          "description": "10x count matrices per sample: cell QC, doublets, clusters, cell types, composition and differential expression per cell type.",
          "why": sc["why"], "runs": len(singlecell.sc_jobs.all())},
-        {"id": "msi", "title": "Spatial lipidomics (MALDI-MSI)", "status": "coming", "path": None,
-         "description": "imzML images of tissue sections: tissue and sections, peaks, lipid annotation, spatial regions, group comparison with sections as replicates. Comes with its own code bank."},
+        {"id": "msi", "title": "Spatial lipidomics (MALDI-MSI)", "status": "ready" if ms["available"] else "not_installed", "path": "/msi",
+         "description": "Imaging mass spectrometry (imzML) of tissue sections: sections, lipid names, tissue regions (Allen atlas for mouse brain) and group comparisons.",
+         "why": ms["why"], "runs": len(msi.msi_jobs.all())},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
         {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
@@ -1134,6 +1138,31 @@ def copilot_guide(body: GuideMessage) -> dict:
     return copilot.guide(body.message, body.history[-8:], body.page, body.model)
 
 
+@app.post("/api/copilot/compare")
+def copilot_compare(body: GuideMessage) -> dict:
+    """A request to compare studies, from the chat on any page: an answer and a button that starts the comparison."""
+    return copilot.compare_offer(body.message, body.history[-6:], body.page, body.model)
+
+
+class ChatCompare(BaseModel):
+    runs: list[str] = Field(min_length=2, max_length=8)
+    title: str | None = None
+
+
+@app.post("/api/copilot/compare/start")
+def copilot_compare_start(body: ChatCompare) -> dict:
+    """Start a comparison of finished analyses chosen in the chat (labels and cutoffs: the code bank's defaults)."""
+    known = {j["id"]: j for j in jobs.all_jobs() if j.get("status") in ("success", "success_with_errors")}
+    missing = [r for r in body.runs if r not in known]
+    if missing:
+        raise HTTPException(status_code=422, detail=f"Not a finished analysis: {', '.join(missing)}")
+    studies = [{"kind": "run", "job_id": r, "label": comparisons.default_label(known[r])} for r in dict.fromkeys(body.runs)]
+    try:
+        return comparisons.comparisons.start({"title": body.title, "studies": studies}, [])
+    except comparisons.CompareError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
 class RunQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     model: str | None = None
@@ -1155,6 +1184,154 @@ def run_copilot(job_id: str, body: RunQuestion) -> dict:
 def run_copilot_reset(job_id: str) -> dict:
     _run_dir_or_404(job_id)
     return copilot.reset_bulk(job_id)
+
+
+# ---- Spatial lipidomics (MALDI-MSI) --------------------------------------------------------------------------
+def _ms(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except msi.MsiError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except server_files.PickError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except KeyError:
+        _not_found("Spatial lipidomics analysis")
+
+
+@app.get("/api/msi/status")
+def msi_status() -> dict:
+    return msi.status()
+
+
+class MsiFolder(BaseModel):
+    server: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/api/msi/inspect")
+def msi_inspect(body: MsiFolder) -> dict:
+    """A folder on the server (server_files choice '<root>:<path>'): its imzML files, modes and slides."""
+    def run():
+        path = server_files.resolve(body.server)
+        return {"folder": str(path), "folder_label": body.server, **msi.inspect_folder(path)}
+    return _ms(run)
+
+
+@app.post("/api/msi/example")
+def msi_example() -> dict:
+    return _ms(msi.example_spec)
+
+
+class MsiAssist(BaseModel):
+    spec: dict
+    messages: list[dict] = []
+    model: str | None = None
+
+
+@app.post("/api/msi/assist")
+def msi_assist(body: MsiAssist) -> dict:
+    return msi.assist(body.spec, body.messages, copilot.llm_for(body.model))
+
+
+@app.post("/api/msi/check")
+def msi_check(spec: dict) -> dict:
+    return msi.check(spec)
+
+
+def _msi_folder_ok(spec: dict) -> dict:
+    """The folder must be the example or one the server allows (resolved again here, never trusted from the browser)."""
+    if spec.get("folder") == str(msi.example_dir()):
+        return spec
+    token = spec.get("server")
+    if not token:
+        raise msi.MsiError("Choose the folder with your imzML files first.")
+    spec = dict(spec, folder=str(server_files.resolve(token)))
+    info = msi.inspect_folder(Path(spec["folder"]))
+    known = {f["rel"]: f for f in info["files"]}
+    spec["files"] = [dict(known[f["rel"]], mode=f.get("mode") or known[f["rel"]]["mode"], slide=f.get("slide") or known[f["rel"]]["slide"])
+                     for f in spec.get("files") or [] if f.get("rel") in known]
+    return spec
+
+
+@app.post("/api/msi/jobs")
+def msi_start(spec: dict) -> dict:
+    return _ms(lambda: msi.msi_jobs.start(_msi_folder_ok(spec)))
+
+
+@app.get("/api/msi/jobs")
+def msi_list() -> list[dict]:
+    return [{k: j.get(k) for k in ("id", "title", "status", "created", "finished", "modes", "rows", "species", "tissue")} for j in msi.msi_jobs.all()]
+
+
+@app.get("/api/msi/jobs/{jid}")
+def msi_get(jid: str) -> dict:
+    return _ms(msi.overview, jid)
+
+
+@app.post("/api/msi/jobs/{jid}/cancel")
+def msi_cancel(jid: str) -> dict:
+    return _ms(msi.msi_jobs.cancel, jid)
+
+
+@app.get("/api/msi/jobs/{jid}/peaks")
+def msi_peaks(jid: str, mode: str, region: str = "whole", q: str = "", only_significant: bool = False, limit: int = 500) -> dict:
+    return _ms(msi.peaks_table, jid, mode, region, q, only_significant, min(max(limit, 1), 5000))
+
+
+@app.get("/api/msi/jobs/{jid}/chart/{name}")
+def msi_chart(jid: str, name: str, mode: str, region: str = "whole", request: Request = None):
+    return _plot_json(request, {"spec": _ms(msi.chart, jid, name, mode, region)})
+
+
+@app.get("/api/msi/jobs/{jid}/ions")
+def msi_ions(jid: str, mode: str) -> dict:
+    return _ms(msi.ion_image_index, jid, mode)
+
+
+@app.get("/api/msi/jobs/{jid}/ions/{i}")
+def msi_ion(jid: str, i: int, mode: str, request: Request = None):
+    return _plot_json(request, _ms(msi.ion_image, jid, mode, i))
+
+
+@app.get("/api/msi/jobs/{jid}/map/{kind}")
+def msi_map(jid: str, kind: str, mode: str, request: Request = None):
+    if kind not in ("territory", "atlas"):
+        _not_found("Map")
+    return _plot_json(request, _ms(msi.region_map, jid, mode, kind))
+
+
+@app.get("/api/msi/jobs/{jid}/files/{rel:path}")
+def msi_file(jid: str, rel: str, download: bool = False):
+    p = _ms(msi.safe_file, jid, rel)
+    return FileResponse(p, filename=p.name if download else None, content_disposition_type="attachment" if download else "inline")
+
+
+@app.get("/api/msi/jobs/{jid}/download")
+def msi_download(jid: str):
+    p = _ms(msi.bundle, jid)
+    return FileResponse(p, filename=f"spatial_lipidomics_{jid}.zip")
+
+
+class MsiQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+
+
+@app.get("/api/msi/jobs/{jid}/chat")
+def msi_chat_get(jid: str) -> dict:
+    _ms(msi.msi_jobs.load, jid)
+    return {"transcript": msi.transcript(jid)}
+
+
+@app.post("/api/msi/jobs/{jid}/chat")
+def msi_chat(jid: str, body: MsiQuestion) -> dict:
+    _ms(msi.msi_jobs.load, jid)
+    return msi.chat(jid, body.question.strip(), copilot.llm_for(body.model))
+
+
+@app.delete("/api/msi/jobs/{jid}/chat")
+def msi_chat_reset(jid: str) -> dict:
+    _ms(msi.msi_jobs.load, jid)
+    return msi.reset_chat(jid)
 
 
 # ---- Frontend (built React app) ---------------------------------------------------------------
