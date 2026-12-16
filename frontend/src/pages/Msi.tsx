@@ -15,7 +15,7 @@ const EXAMPLES = [
   "Slides 1-4 each hold a control and a treated kidney section; the first section on each slide is the control.",
   "Six slides, one section each: slides 1-3 are WT, 4-6 are KO. Mouse brain, DHB matrix.",
 ];
-const MODE_LABEL = (m: string) => m.replace("metabolite_", "metabolite, ").replace(/^(negative|positive)$/, "lipids, $1") + " ion mode";
+const MODE_LABEL = (m: string) => m === "unknown" ? "not recorded: choose" : m.replace("metabolite_", "metabolite, ").replace(/^(negative|positive)$/, "lipids, $1") + " ion mode";
 
 type Folder = { folder?: string; server?: string; label: string; files: MsiFile[] };
 
@@ -64,7 +64,9 @@ export default function Msi() {
       }
       setSetup({ rows });
       const intro = `I found ${f.files.length} imzML file${f.files.length === 1 ? "" : "s"} on ${f.slides.length} slide${f.slides.length === 1 ? "" : "s"} `
-        + `(${f.modes.map(MODE_LABEL).join("; ")}).`
+        + `(${f.modes.filter((m) => m !== "unknown").map(MODE_LABEL).join("; ") || "ion mode not recorded"}).`
+        + (f.modes.includes("unknown") ? ` ${f.files.filter((x) => x.mode === "unknown").length} file(s) do not record their ion mode: `
+          + "tell me which they are (for example 'the MALDI-2 files are positive mode'), or choose it in the file list." : "")
         + (f.sheet ? ` There is a sample sheet (${f.sheet.file}): I copied it into the table below; tell me if anything should change.`
           : " Tell me about your experiment: how many sections are on each slide, which sample and group each one is (counted top to bottom), the species and tissue, and the matrix.")
         + (f.missing_ibd.length ? ` Note: ${f.missing_ibd.length} file(s) have no .ibd file next to them.` : "");
@@ -93,6 +95,7 @@ export default function Msi() {
     try {
       const r = await api.msi.assist(spec(), msgs, model);
       setSetup((cur) => ({ ...cur, ...r.setup }));
+      if (r.files) { const files = r.files; setFolder((f) => f && ({ ...f, files })); }
       const what = r.changes.length ? `\n\n_Filled in: ${r.changes.map((c) => CHANGE_LABEL[c] ?? c).join(", ")}._` : "";
       setMessages([...msgs, { role: "assistant", text: r.answer + what }]);
     } catch (e) {
@@ -127,6 +130,15 @@ export default function Msi() {
 
   const groups = useMemo(() => Array.from(new Set(setup.rows.map((r) => r.group).filter(Boolean))).sort(), [setup.rows]);
   const slides = useMemo(() => Array.from(new Set((folder?.files ?? []).map((f) => f.slide))).sort(), [folder]);
+  const fileModes = useMemo(() => Array.from(new Set((folder?.files ?? []).map((f) => f.mode))).sort(), [folder]);
+  // One matrix for every ion mode, or one per mode when they differ (e.g. norharmane negative, DHB positive).
+  const setMatrix = (mode: string, value: string) => setSetup((s) => {
+    if (!mode) return { ...s, matrix: value, matrix_by_mode: {} };
+    const by: Record<string, string> = {};
+    for (const m of fileModes) by[m] = m === mode ? value : (s.matrix_by_mode?.[m] || s.matrix || "unknown");
+    const vals = Array.from(new Set(Object.values(by)));
+    return vals.length === 1 ? { ...s, matrix: vals[0], matrix_by_mode: {} } : { ...s, matrix_by_mode: by };
+  });
   const setRow = (i: number, patch: Partial<MsiRow>) => setSetup((s) => ({ ...s, rows: s.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
   const setFile = (i: number, patch: Partial<MsiFile>) => setFolder((f) => f && ({ ...f, files: f.files.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
 
@@ -162,8 +174,8 @@ export default function Msi() {
                 <tbody>{folder.files.map((f, i) => (
                   <tr key={f.rel}>
                     <td>{f.rel}{!f.ibd && <span className="badge fail" style={{ marginLeft: 6 }}>no .ibd</span>}</td>
-                    <td><select value={f.mode} onChange={(e) => setFile(i, { mode: e.target.value })} aria-label={`Ion mode of ${f.name}`}>
-                      {["negative", "positive", "metabolite_negative", "metabolite_positive"].map((m) => <option key={m} value={m}>{MODE_LABEL(m)}</option>)}</select></td>
+                    <td><select value={f.mode} className={f.mode === "unknown" ? "needs-choice" : undefined} onChange={(e) => setFile(i, { mode: e.target.value })} aria-label={`Ion mode of ${f.name}`}>
+                      {[...(f.mode === "unknown" ? ["unknown"] : []), "negative", "positive", "metabolite_negative", "metabolite_positive"].map((m) => <option key={m} value={m}>{MODE_LABEL(m)}</option>)}</select></td>
                     <td><input type="text" value={f.slide} onChange={(e) => setFile(i, { slide: e.target.value })} aria-label={`Slide of ${f.name}`} /></td>
                     <td className="num">{f.n_spectra?.toLocaleString() ?? ""}</td>
                     <td className="num">{f.size_gb >= 1 ? `${f.size_gb.toFixed(1)} GB` : `${Math.round(f.size_gb * 1000)} MB`}</td>
@@ -218,9 +230,14 @@ export default function Msi() {
               <input type="text" value={setup.species ?? ""} placeholder="e.g. mouse" onChange={(e) => setSetup({ ...setup, species: e.target.value })} /></label>
             <label className="field"><span>Tissue</span>
               <input type="text" value={setup.tissue ?? ""} placeholder="e.g. brain" onChange={(e) => setSetup({ ...setup, tissue: e.target.value })} /></label>
-            <label className="field"><span>Matrix</span>
-              <select value={setup.matrix ?? "unknown"} onChange={(e) => setSetup({ ...setup, matrix: e.target.value })}>
-                <option value="unknown">Not sure</option>{(status?.matrices ?? []).map((m) => <option key={m}>{m}</option>)}<option value="none">None</option></select></label>
+            {(fileModes.length > 1 ? fileModes : [""]).map((mode) => (
+              <label className="field" key={mode || "all"}><span>Matrix{mode ? ` (${mode.replace(/_/g, " ")})` : ""}</span>
+                <select value={(mode && setup.matrix_by_mode?.[mode]) || setup.matrix || "unknown"} onChange={(e) => setMatrix(mode, e.target.value)}>
+                  <option value="unknown">Not sure</option>{(status?.matrices ?? []).map((m) => <option key={m}>{m}</option>)}<option value="none">None</option></select></label>))}
+            <label className="field" title="A mix of labelled lipids sprayed over the sections. Its peaks are set aside, so they are not reported as lipid changes.">
+              <span>Internal standards sprayed</span>
+              <select value={setup.internal_standards ?? "none"} onChange={(e) => setSetup({ ...setup, internal_standards: e.target.value })}>
+                <option value="none">None</option>{(status?.internal_standards ?? []).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
             <label className="field"><span>Name (optional)</span>
               <input type="text" value={setup.title ?? ""} placeholder={setup.case && setup.control ? `${setup.case} vs ${setup.control}` : ""} onChange={(e) => setSetup({ ...setup, title: e.target.value })} /></label>
           </div>
@@ -253,5 +270,5 @@ export default function Msi() {
 
 const CHANGE_LABEL: Record<string, string> = {
   rows: "the sample table", control: "the control group", case: "the compared group", species: "the species", tissue: "the tissue",
-  matrix: "the matrix", pixel_size_um: "the pixel size", title: "the name",
+  file_modes: "the ion mode of the files", matrix: "the matrix", matrix_by_mode: "the matrix per ion mode", internal_standards: "the internal standards", pixel_size_um: "the pixel size", title: "the name",
 };
