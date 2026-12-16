@@ -441,3 +441,5 @@ tr.sig td:first-child { font-weight: 600; }
   padding: 7px 14px; font-weight: 500; font-size: 0.9rem; }
 .home-starters .example:hover { border-color: var(--accent); color: var(--accent); }
 .home-ask-box textarea { font-family: inherit; }
+
+.setup-grid select.needs-choice { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
