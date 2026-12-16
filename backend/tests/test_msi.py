@@ -80,6 +80,77 @@ def test_checks(tmp_path):
     assert not bad["ok"] and any("numbered" in l["text"] for l in bad["lines"])
 
 
+def test_matrix_per_mode_and_internal_standards(tmp_path, monkeypatch):
+    spec = spec_for(tmp_path, [])
+    llm = ScriptedLLM([{"answer": "Norharmane for negative, DHB for positive; MSI SPLASH sprayed.", "rows": [
+        {"sample_id": "WT_1", "group": "WT", "slide": "slide_e", "section": 1},
+        {"sample_id": "KO_1", "group": "KO", "slide": "slide_f", "section": 1}],
+        "control": "WT", "case": "KO", "species": "mouse", "tissue": "brain", "matrix": "norharmane",
+        "matrix_by_mode": [{"mode": "negative", "matrix": "norharmane"}, {"mode": "positive", "matrix": "DHB"},
+                           {"mode": "metabolite_negative", "matrix": "DAN"}],
+        "internal_standards": "splash_msi"}])
+    r = msi.assist(spec, [{"role": "user", "text": "norharmane neg, DHB pos, SPLASH"}], llm)
+    s = r["setup"]
+    assert s["matrix_by_mode"] == {"negative": "norharmane", "positive": "DHB"} and s["internal_standards"] == "splash_msi"
+    assert {"matrix_by_mode", "internal_standards"} <= set(r["changes"])
+    # the same matrix in every mode collapses to the shared one
+    same = msi.assist(spec, [], ScriptedLLM([{"answer": "", "rows": [], "control": "", "case": "", "species": "", "tissue": "",
+                                              "matrix": "unknown", "matrix_by_mode": [{"mode": "negative", "matrix": "DHB"},
+                                                                                      {"mode": "positive", "matrix": "DHB"}]}]))
+    assert same["setup"]["matrix"] == "DHB" and same["setup"]["matrix_by_mode"] == {}
+
+    full = {**spec, **s}
+    text = " ".join(l["text"] for l in msi.check(full)["lines"])
+    assert "negative norharmane; positive DHB" in text and "MSI SPLASH" in text
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "home")
+    monkeypatch.setattr(msi, "codebank_version", lambda: "0.3.0")
+    monkeypatch.setattr(msi.msi_jobs._pool, "submit", lambda *a, **k: None)
+    job = msi.msi_jobs.start(full)
+    import yaml
+    params = yaml.safe_load((tmp_path / "home" / "msi" / "jobs" / job["id"] / "params.yaml").read_text())
+    assert params["acquisition"]["matrix_formula"] == "C11H8N2"            # norharmane, the shared one
+    assert "matrix" not in params["modes"]["negative"] and params["modes"]["positive"]["matrix"] == "C7H6O4"
+    assert params["internal_standards"] == "splash_msi"
+    assert job["matrix_by_mode"] == {"negative": "norharmane", "positive": "DHB"}
+
+    # no standards, one matrix: nothing extra in the params
+    job2 = msi.msi_jobs.start({**full, "matrix_by_mode": {}, "internal_standards": "none"})
+    p2 = yaml.safe_load((tmp_path / "home" / "msi" / "jobs" / job2["id"] / "params.yaml").read_text())
+    assert "internal_standards" not in p2 and all("matrix" not in m for m in p2["modes"].values())
+
+
+def test_old_codebank_warns_about_internal_standards(tmp_path, monkeypatch):
+    monkeypatch.setattr(msi, "codebank_version", lambda: "0.2.0")
+    c = msi.check({**spec_for(tmp_path, []), "internal_standards": "splash_msi"})
+    assert any("older than 0.3.0" in l["text"] and l["status"] == "warn" for l in c["lines"])
+
+
+def test_files_without_ion_mode(tmp_path):
+    """Exporters that leave out the polarity: the mode is 'unknown' until the user (or the assistant) says it."""
+    d = fake_folder(tmp_path / "data", slides=("M1_S3_MALDI-2_Recal", "M2_S3_MALDI-2_Recal", "M1_S4_MALDI"),
+                    modes=(("x", "0000000"),))
+    (d / "M1_S4_MALDI_x.ibd").unlink()          # an unused file without its .ibd
+    info = msi.inspect_folder(d)
+    assert {f["mode"] for f in info["files"]} == {"unknown"}
+    m2 = [f for f in info["files"] if "MALDI-2" in f["name"]]
+    rows = [{"sample_id": "WT_1", "group": "WT", "slide": m2[0]["slide"], "section": 1},
+            {"sample_id": "KO_1", "group": "KO", "slide": m2[1]["slide"], "section": 1}]
+    spec = {"folder": str(d), "files": info["files"], "rows": rows, "control": "WT", "case": "KO", "matrix": "DHB"}
+    c = msi.check(spec)
+    assert not c["ok"] and any("ion mode" in l["text"] for l in c["lines"] if l["status"] == "fail")
+    assert not any(".ibd" in l["text"] for l in c["lines"] if l["status"] == "fail")       # unused file: only noted
+    assert any("not in the sample table" in l["text"] for l in c["lines"])
+    llm = ScriptedLLM([{"answer": "MALDI-2 files set to positive.", "rows": [], "control": "WT", "case": "KO", "species": "",
+                        "tissue": "", "matrix": "DHB",
+                        "file_modes": [{"file": f["name"], "mode": "positive"} for f in m2]}])
+    r = msi.assist(spec, [{"role": "user", "text": "the MALDI-2 files are positive"}], llm)
+    assert {f["name"]: f["mode"] for f in r["files"]} == {**{f["name"]: "positive" for f in m2}, "M1_S4_MALDI_x.imzML": "unknown"}
+    assert "file_modes" in r["changes"]
+    c2 = msi.check({**spec, "files": r["files"]})
+    assert c2["ok"], c2
+
+
 # ---- a real run (msi code bank + its Python) --------------------------------------------------------------
 def _codebank():
     cb = Path(os.environ.get("MSI_CODEBANK") or "/home/user/msi-codebank")
@@ -87,6 +158,10 @@ def _codebank():
     if not (cb / "scripts" / "run_msi.py").exists() or not Path(py).is_file():
         pytest.skip("set MSI_CODEBANK and MSI_PYTHON to run the spatial lipidomics integration test")
     return cb, py
+
+
+def _supports_splash(cb: Path) -> bool:
+    return "--splash" in (cb / "scripts" / "make_synthetic.py").read_text()
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +174,8 @@ def finished(tmp_path_factory):
     mp.setenv("MSI_CODEBANK", str(cb))
     mp.setenv("MSI_PYTHON", py)
     mp.setenv("MSI_CACHE", str(home / "cache"))
-    subprocess.run([py, str(cb / "scripts" / "make_synthetic.py"), "--out", str(data), "--modes", "negative", "--n_per_group", "3"],
+    subprocess.run([py, str(cb / "scripts" / "make_synthetic.py"), "--out", str(data), "--modes", "negative", "--n_per_group", "3"]
+                   + (["--splash"] if _supports_splash(cb) else []),
                    check=True, capture_output=True, cwd=cb)
     info = msi.inspect_folder(data)
     import pandas as pd
@@ -107,7 +183,7 @@ def finished(tmp_path_factory):
     rows = [{"sample_id": r.sample_id, "group": r.group, "slide": msi.slide_key(Path(r.imzml_negative).name),
              "section": int(r.section)} for r in sheet.itertuples()]
     spec = {"folder": str(data), "files": info["files"], "rows": rows, "control": "control", "case": "case",
-            "matrix": "DAN", "title": "test run"}
+            "matrix": "DAN", "title": "test run", "internal_standards": "splash_msi" if _supports_splash(cb) else "none"}
     job = msi.msi_jobs.start(spec)
     for _ in range(600):
         j = msi.msi_jobs.load(job["id"])
