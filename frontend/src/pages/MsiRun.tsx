@@ -299,7 +299,7 @@ function Regions({ jobId, m, groupColors }: { jobId: string; m: MsiMode; groupCo
             caption: kind === "atlas" ? "Each section was matched to the Allen mouse brain atlas; its pixels belong to the atlas regions. Groups are compared within each region."
               : "Territories: parts of the tissue with a similar lipid make-up, found in the control sections and marked in every section.",
             summary: [`Regions shown: ${map.categories.join(", ")}. Sections: ${map.sections.map((s) => `${s.name} (${s.group})`).join(", ")}.`,
-              kind === "atlas" ? "Atlas match per section (position in mm from bregma, Dice overlap 0-1): " + (m.registration ?? []).map((r) => `${r.sample_id}: ${fmt(Number(r.ap_bregma_mm))} mm, Dice ${fmt(Number(r.dice), 2)}${r.ok === true ? "" : " (not used)"}`).join("; ")
+              kind === "atlas" ? "Atlas match per section (plane and position, Dice overlap 0-1): " + (m.registration ?? []).map((r) => `${r.sample_id}: ${regWhere(r)}, Dice ${fmt(Number(r.dice), 2)}${r.ok === true ? "" : " (not used)"}`).join("; ")
                 : "Territories (pixels; lipids that mark it; balanced between groups): " + (m.territories ?? []).map((t) => `${t.territory}: ${t.n_pixels}; ${t.top_peaks}; ${t.balanced}`).join(" | ")].join("\n") })} />}
           {hasAtlas && <div className="segmented">
             <button type="button" className={kind === "atlas" ? "on" : ""} onClick={() => setKind("atlas")}>Atlas regions</button>
@@ -320,8 +320,8 @@ function Regions({ jobId, m, groupColors }: { jobId: string; m: MsiMode; groupCo
       {kind === "atlas" && reg.length > 0 && (
         <section className="card"><h2>How well each section matched the atlas</h2>
           <div className="table-wrap"><table>
-            <thead><tr><th>Section</th><th className="num">Position (mm from bregma)</th><th className="num">Overlap (Dice)</th><th>Used</th></tr></thead>
-            <tbody>{reg.map((r) => <tr key={String(r.sample_id)}><td>{String(r.sample_id)}</td><td className="num">{fmt(Number(r.ap_bregma_mm), 3)}</td>
+            <thead><tr><th>Section</th><th>Where in the brain</th><th className="num">Overlap (Dice)</th><th>Used</th></tr></thead>
+            <tbody>{reg.map((r) => <tr key={String(r.sample_id)}><td>{String(r.sample_id)}</td><td>{regWhere(r)}</td>
               <td className="num">{fmt(Number(r.dice), 2)}</td><td>{r.ok === true || String(r.ok) === "True" ? "✓" : <span className="badge warning">no (poor match)</span>}</td></tr>)}</tbody>
           </table></div>
           <details style={{ marginTop: 10 }}><summary className="muted small">Show the atlas outlines on each section</summary>
@@ -406,4 +406,11 @@ function FigureGrid({ jobId, figures }: { jobId: string; figures: MsiFigure[] })
         </figure>))}
     </div>
   );
+}
+
+/** "coronal, bregma -1.80 mm" / "sagittal, 1.20 mm lateral" (older runs: coronal only). */
+function regWhere(r: Record<string, unknown>): string {
+  if (r.position) return String(r.position) + (r.mirrored === true || String(r.mirrored) === "True" ? " (mirrored)" : "");
+  const b = Number(r.ap_bregma_mm);
+  return Number.isFinite(b) ? `coronal, bregma ${b > 0 ? "+" : ""}${b.toFixed(2)} mm` : "";
 }
