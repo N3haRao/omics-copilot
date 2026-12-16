@@ -33,6 +33,21 @@ from .config import settings
 
 FINAL = {"success", "failed", "cancelled", "interrupted"}
 MATRICES = {"DAN": "C10H10N2", "DHB": "C7H6O4", "CHCA": "C10H7NO3", "9-AA": "C13H10N2", "norharmane": "C11H8N2"}
+# Internal-standard mixtures sprayed over the sections (the code bank's reference/internal_standards.yaml).
+INTERNAL_STANDARDS = {"splash_msi": "Avanti MSI SPLASH (deuterated lipids, 13 classes)"}
+
+
+def matrix_by_mode(spec: dict, modes: list[str]) -> dict:
+    """Each ion mode's matrix: its own (matrix_by_mode) or the shared one."""
+    own = spec.get("matrix_by_mode") or {}
+    return {m: (own.get(m) if own.get(m) in (*MATRICES, "none", "unknown") else spec.get("matrix")) for m in modes}
+
+
+def _version_at_least(v: str | None, want: tuple[int, ...]) -> bool:
+    try:
+        return tuple(int(x) for x in str(v).split(".")[:3]) >= want
+    except ValueError:
+        return False
 MODE_TOKENS = re.compile(r"(^|[_\-. ])(lip(id)?s?|met(abolites?)?|neg(ative)?|pos(itive)?|mode|ion)(?=$|[_\-. ])", re.I)
 STEP_TEXT = {
     "MS01_validate_inputs": "Checking the files and the design",
@@ -101,7 +116,8 @@ def status() -> dict:
     elif not python():
         why = "The spatial lipidomics Python is not installed: run install/install_msi.sh in the msi code bank."
     return {"available": why is None, "why": why, "version": codebank_version(), "references": references(),
-            "example": example_status(), "matrices": list(MATRICES), "steps": [{"name": k, "text": v} for k, v in STEP_TEXT.items()]}
+            "example": example_status(), "matrices": list(MATRICES),
+            "internal_standards": [{"id": k, "label": v} for k, v in INTERNAL_STANDARDS.items()], "steps": [{"name": k, "text": v} for k, v in STEP_TEXT.items()]}
 
 
 # ---- Inputs: a folder of imzML files on the server ---------------------------------------------------------
@@ -125,10 +141,16 @@ def _header(p: Path) -> dict:
     return out
 
 
+MODES = ("negative", "positive", "metabolite_negative", "metabolite_positive")
+
+
 def _mode_of(name: str, polarity: str | None) -> str:
+    """From the header's polarity, else the file name; 'unknown' when neither says (the user then tells us)."""
     n = name.lower()
     pol = polarity or ("positive" if re.search(r"(^|[_\-. ])pos(itive)?($|[_\-. ])", n) else
-                       "negative" if re.search(r"(^|[_\-. ])neg(ative)?($|[_\-. ])", n) else "negative")
+                       "negative" if re.search(r"(^|[_\-. ])neg(ative)?($|[_\-. ])", n) else None)
+    if pol is None:
+        return "unknown"
     analyte = "metabolite" if re.search(r"(^|[_\-. ])met(abolites?)?($|[_\-. ])", n) else "lipid"
     return f"{'metabolite_' if analyte == 'metabolite' else ''}{pol}"
 
@@ -215,6 +237,7 @@ def example_spec() -> dict:
     return {"folder": str(d), "folder_label": "Example: synthetic mouse brain sections" if brain else "Example: synthetic tissue sections",
             "files": info["files"], "rows": rows, "control": "control", "case": "case",
             "species": "mouse" if brain else "", "tissue": "brain" if brain else "", "matrix": "DAN",
+            "matrix_by_mode": {}, "internal_standards": "none",
             "pixel_size_um": 100.0 if brain else 50.0,
             "title": "Example: case vs control" + (" (mouse brain)" if brain else ""),
             "description": ("Synthetic MALDI-MSI data: 8 coronal mouse brain sections (4 control, 4 case), two per slide, negative "
@@ -237,7 +260,15 @@ different modes share the slide name), the current setup, and the conversation. 
   below", make those rows. If the user describes animals with several sections, use the animal in sample_id.
 - control and case: the two groups to compare (control = the reference, e.g. WT, untreated, vehicle).
 - species and tissue (e.g. mouse, brain: this turns on the Allen mouse brain atlas regions). Empty if not said.
-- matrix: DAN, DHB, CHCA, 9-AA, norharmane, none or unknown.
+- matrix: DAN, DHB, CHCA, 9-AA, norharmane, none or unknown (the matrix of all ion modes, or of most of them).
+- matrix_by_mode: only when the ion modes used different matrices (e.g. "norharmane for negative, DHB for positive"):
+  one entry per ion mode found in the files, {mode, matrix}. Empty when one matrix was used throughout.
+- internal_standards: "splash_msi" if the user says an internal-standard mix (e.g. Avanti MSI SPLASH, "SPLASH",
+  deuterated standards) was sprayed over the sections; "none" if not or not said.
+- file_modes: only for files whose mode is "unknown" (the file does not record its polarity) and the user says
+  which ion mode they are (e.g. "the MALDI-2 files are positive", "S4 is negative"): {file, mode} with mode
+  negative, positive, metabolite_negative or metabolite_positive. Never guess a polarity the user did not give;
+  if files are unknown and the user has not said, ask which ion mode each kind of file is.
 - pixel_size_um only if the user says it.
 Keep what the current setup already has unless the user changes it. If something essential is missing (which section
 is which group), ask in 'answer' and leave those rows out rather than guessing."""
@@ -252,6 +283,12 @@ SETUP_SCHEMA = {
         "control": {"type": "string"}, "case": {"type": "string"},
         "species": {"type": "string"}, "tissue": {"type": "string"},
         "matrix": {"type": "string", "enum": [*MATRICES, "none", "unknown"]},
+        "matrix_by_mode": {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {
+            "mode": {"type": "string"}, "matrix": {"type": "string", "enum": [*MATRICES, "none"]}},
+            "required": ["mode", "matrix"]}},
+        "internal_standards": {"type": "string", "enum": ["none", *INTERNAL_STANDARDS]},
+        "file_modes": {"type": "array", "maxItems": 400, "items": {"type": "object", "properties": {
+            "file": {"type": "string"}, "mode": {"type": "string", "enum": list(MODES)}}, "required": ["file", "mode"]}},
         "pixel_size_um": {"type": ["number", "null"]},
         "title": {"type": "string"},
     },
@@ -268,7 +305,8 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
     """The setup assistant's turn: an answer and an updated setup (never anything the files do not support)."""
     files = spec.get("files") or []
     slides = sorted({f["slide"] for f in files})
-    current = {k: spec.get(k) for k in ("rows", "control", "case", "species", "tissue", "matrix", "pixel_size_um", "title")}
+    current = {k: spec.get(k) for k in ("rows", "control", "case", "species", "tissue", "matrix", "matrix_by_mode",
+                                         "internal_standards", "pixel_size_um", "title")}
     user = json.dumps({"files": [{k: f.get(k) for k in ("name", "mode", "slide", "polarity", "n_spectra")} for f in files],
                        "slides": slides, "current_setup": current,
                        "conversation": [{"from": m.get("role"), "text": str(m.get("text", ""))[:1500]} for m in messages[-10:]]})
@@ -293,13 +331,29 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
             new[k] = v
     if a.get("matrix") in MATRICES or a.get("matrix") == "none":
         new["matrix"] = a["matrix"]
+    modes = {f.get("mode") for f in files}
+    by_mode = {e["mode"]: e["matrix"] for e in a.get("matrix_by_mode") or []
+               if isinstance(e, dict) and e.get("mode") in modes and (e.get("matrix") in MATRICES or e.get("matrix") == "none")}
+    if "matrix_by_mode" in a:
+        new["matrix_by_mode"] = by_mode if len(set(by_mode.values())) > 1 or len(by_mode) < len(modes) else {}
+        if by_mode and not new["matrix_by_mode"]:      # the same matrix everywhere: just the shared one
+            new["matrix"] = next(iter(by_mode.values()))
+    if a.get("internal_standards") in ("none", *INTERNAL_STANDARDS):
+        new["internal_standards"] = a["internal_standards"]
     if isinstance(a.get("pixel_size_um"), (int, float)) and 1 <= a["pixel_size_um"] <= 1000:
         new["pixel_size_um"] = float(a["pixel_size_um"])
     if str(a.get("title") or "").strip():
         new["title"] = str(a["title"]).strip()[:80]
     changes = [k for k in new if new.get(k) != current.get(k)]
-    return {"answer": str(a.get("answer") or "").strip() or "I filled in what I could; please check the table.",
-            "setup": new, "changes": changes}
+    said = {e["file"]: e["mode"] for e in a.get("file_modes") or [] if isinstance(e, dict) and e.get("mode") in MODES}
+    new_files = [dict(f, mode=said.get(f["name"], said.get(f.get("rel"), f.get("mode")))) if f.get("mode") not in MODES else f
+                 for f in files]
+    out = {"answer": str(a.get("answer") or "").strip() or "I filled in what I could; please check the table.",
+           "setup": new, "changes": changes}
+    if new_files != files:
+        out["files"] = new_files
+        out["changes"].append("file_modes")
+    return out
 
 
 def check(spec: dict) -> dict:
@@ -313,9 +367,24 @@ def check(spec: dict) -> dict:
     slides = {f["slide"] for f in files}
     if not files:
         add("fail", "Choose the folder with your imzML files first.")
-    missing = [f["name"] for f in files if not f.get("ibd")]
+    used = {r.get("slide") for r in rows}
+    missing = [f["name"] for f in files if not f.get("ibd") and (f["slide"] in used or not rows)]
     if missing:
         add("fail", f"These imzML files have no .ibd file next to them: {', '.join(missing[:5])}.")
+    unused = sorted({f["name"] for f in files if rows and f["slide"] not in used})
+    if unused:
+        add("warn", f"{len(unused)} file{'s' if len(unused) > 1 else ''} not in the sample table, so not analysed: "
+            f"{', '.join(unused[:4])}{' …' if len(unused) > 4 else ''}.")
+    unknown = [f["name"] for f in files if f.get("mode") not in MODES and (f["slide"] in used or not rows)]
+    if unknown:
+        add("fail", f"{len(unknown)} file{'s do' if len(unknown) > 1 else ' does'} not record the ion mode "
+            f"({', '.join(unknown[:3])}{' …' if len(unknown) > 3 else ''}): choose it in the file list, or tell PoleStarAI "
+            "(e.g. 'the MALDI-2 files are positive mode').")
+    dup = sorted({(f["slide"], f["mode"]) for f in files if f["slide"] in used and
+                  sum(g["slide"] == f["slide"] and g["mode"] == f["mode"] for g in files) > 1})
+    for sl, mo in dup:
+        add("fail", f"Slide '{sl}' has more than one {mo.replace('_', ' ')} file: give each file its own slide name, "
+            "or keep only the one to analyse.")
     if not rows:
         add("fail", "The sample table is empty: tell the assistant which section is which sample and group.")
     ids = [r["sample_id"] for r in rows]
@@ -326,9 +395,7 @@ def check(spec: dict) -> dict:
         add("fail", f"Slide '{s}' has no imzML file in the folder.")
     for s in sorted(slides):
         secs = sorted(int(r["section"]) for r in rows if r["slide"] == s)
-        if not secs:
-            add("warn", f"No samples on slide '{s}': its files will not be used.")
-        elif secs != list(range(1, len(secs) + 1)):
+        if secs and secs != list(range(1, len(secs) + 1)):
             add("fail", f"Sections on slide '{s}' must be numbered 1, 2, ... (now {', '.join(map(str, secs))}).")
     groups = sorted({r["group"] for r in rows if r.get("group")})
     if any(not r.get("group") for r in rows):
@@ -351,15 +418,28 @@ def check(spec: dict) -> dict:
     if sp in ("mouse", "mus musculus") and ("brain" in ti or ti in ("cortex", "hippocampus", "cerebellum", "striatum")):
         atlas = references()["allen_atlas"]
         add("pass" if atlas else "warn", "Mouse brain: each section will be registered to the Allen mouse brain atlas, and the "
-            "groups also compared in white matter, cortex, hippocampus and other regions (coronal sections)."
+            "groups also compared in white matter, cortex, hippocampus and other regions (coronal or sagittal sections: "
+            "the plane is found from the data)."
             + ("" if atlas else " The atlas is not cached yet; it will be downloaded on first use."))
     else:
         add("pass", "Regions: the whole section plus tissue territories found in the data"
                     + (" (the Allen atlas regions are for mouse brain)" if sp or ti else
                        ". Tell the assistant the species and tissue: for mouse brain the Allen atlas regions are used too."))
-    if not spec.get("matrix") or spec.get("matrix") == "unknown":
+    modes = sorted({f["mode"] for f in files if f.get("mode") in MODES and (f["slide"] in used or not rows)})
+    mats = matrix_by_mode(spec, modes)
+    unknown = [m for m in modes if not mats[m] or mats[m] == "unknown"]
+    if unknown and len(unknown) == len(modes):
         add("warn", "Matrix not given: matrix ions are not removed from the tissue signal (say e.g. 'DAN' or 'DHB').")
-    modes = sorted({f["mode"] for f in files})
+    elif unknown:
+        add("warn", f"No matrix for {', '.join(m.replace('_', ' ') for m in unknown)}: its matrix ions are not removed.")
+    if len({mats[m] for m in modes}) > 1:
+        add("pass", "Matrix per ion mode: " + "; ".join(f"{m.replace('_', ' ')} {mats[m] or 'not given'}" for m in modes) + ".")
+    ist = spec.get("internal_standards")
+    if ist in INTERNAL_STANDARDS:
+        old = not _version_at_least(codebank_version(), (0, 3, 0))
+        add("warn" if old else "pass", f"Internal standards: {INTERNAL_STANDARDS[ist]}. Their peaks are set aside: they are "
+            "sprayed on glass and tissue alike, so they are not reported as lipid changes."
+            + (" The installed code bank is older than 0.3.0 and does not know them yet: update it first." if old else ""))
     if modes:
         add("pass", f"Ion modes: {', '.join(m.replace('_', ' ') for m in modes)}; each is analysed on its own.")
     return {"ok": not any(l["status"] == "fail" for l in lines), "lines": lines}
@@ -417,7 +497,8 @@ class MsiManager:
         if not chk["ok"]:
             raise MsiError(" ".join(l["text"] for l in chk["lines"] if l["status"] == "fail"))
         folder = Path(spec["folder"])
-        files = spec["files"]
+        used = {r["slide"] for r in spec["rows"]}
+        files = [f for f in spec["files"] if f["slide"] in used and f.get("mode") in MODES]
         modes = sorted({f["mode"] for f in files})
         job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
         d = root() / "jobs" / job_id
@@ -432,19 +513,26 @@ class MsiManager:
                 w.writerow([r["sample_id"], r["group"], r["slide"], int(r["section"])] + ([sp] if sp else []) + ([ti] if ti else [])
                            + [by_slide_mode.get((r["slide"], m), "") for m in modes])
         mat = spec.get("matrix")
+        mats = matrix_by_mode(spec, modes)
+        ist = spec.get("internal_standards") if spec.get("internal_standards") in INTERNAL_STANDARDS else None
         params = {"run_name": _clean_id(spec.get("title") or f"{spec.get('case')}_vs_{spec.get('control')}") or "msi",
                   "sample_sheet": str(d / "sample_sheet.csv"), "data_dir": str(folder), "cache_dir": str(cache_dir()),
                   "modes": {m: {"polarity": "positive" if m.endswith("positive") else "negative",
-                                "analyte": "metabolite" if m.startswith("metabolite") else "lipid"} for m in modes},
+                                "analyte": "metabolite" if m.startswith("metabolite") else "lipid",
+                                **({"matrix": MATRICES.get(mats[m]) or "none"} if mats[m] != mat else {})} for m in modes},
                   "design": {"control": spec.get("control"), "case": spec.get("case")},
                   "acquisition": {"matrix_formula": MATRICES.get(mat), "pixel_size_um": spec.get("pixel_size_um") or None}}
+        if ist:
+            params["internal_standards"] = ist
         import yaml
         (d / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
         job = {"id": job_id, "kind": "msi", "status": "queued", "created": _now(), "started": None, "finished": None, "error": None,
                "title": (spec.get("title") or f"{spec.get('case')} vs {spec.get('control')}").strip()[:80],
                "description": spec.get("description") or "", "folder": str(folder), "folder_label": spec.get("folder_label"),
                "modes": modes, "rows": spec["rows"], "control": spec.get("control"), "case": spec.get("case"),
-               "species": sp, "tissue": ti, "matrix": mat, "transcript": spec.get("transcript") or [],
+               "species": sp, "tissue": ti, "matrix": mat,
+               "matrix_by_mode": {m: mats[m] for m in modes} if len(set(mats.values())) > 1 else {},
+               "internal_standards": ist or "none", "transcript": spec.get("transcript") or [],
                "codebank_version": codebank_version()}
         self._save(job)
         self._pool.submit(self._run, job_id)
@@ -885,7 +973,8 @@ def chat_context(job_id: str, question: str = "") -> dict:
         R = _csv(rd / "MS07_regions" / m / "registration.csv")
         if R is not None:
             rec["atlas_registration"] = [{"section": r["sample_id"], "ok": r["ok"], "dice": _r(r["dice"], 2),
-                                          "bregma_mm": _r(r["ap_bregma_mm"], 3)} for _, r in R.iterrows()]
+                                          "where": r.get("position") if "position" in R else f"coronal, bregma {_r(r['ap_bregma_mm'], 3)} mm"}
+                                         for _, r in R.iterrows()]
         modes[m] = rec
     ctx["modes"] = modes
     s = json.dumps(ctx, default=str)
@@ -929,3 +1018,4 @@ def chat(job_id: str, question: str, llm) -> dict:
 def reset_chat(job_id: str) -> dict:
     _chat_path(job_id).unlink(missing_ok=True)
     return {"transcript": []}
+
