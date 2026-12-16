@@ -641,7 +641,7 @@ export const api = {
     inspect: (server: string) => request<MsiFolder>("/api/msi/inspect", json({ server })),
     example: () => request<MsiSetup & { folder: string; folder_label: string; files: MsiFile[] }>("/api/msi/example", { method: "POST" }),
     assist: (spec: MsiSpec, messages: { role: string; text: string }[], model: ChatModelId) =>
-      request<{ answer: string; setup: MsiSetup; changes: string[] }>("/api/msi/assist", json({ spec, messages, model })),
+      request<{ answer: string; setup: MsiSetup; changes: string[]; files?: MsiFile[] }>("/api/msi/assist", json({ spec, messages, model })),
     check: (spec: MsiSpec) => request<{ ok: boolean; lines: { status: string; text: string }[] }>("/api/msi/check", json(spec)),
     start: (spec: MsiSpec) => request<MsiJob>("/api/msi/jobs", json(spec)),
     jobs: () => request<MsiJob[]>("/api/msi/jobs"),
@@ -741,18 +741,21 @@ export const compareFileUrl = (id: string, path: string, download = false) =>
 
 // ---- Spatial lipidomics (MALDI-MSI) ----------------------------------------------------------------------------
 export interface MsiStatus { available: boolean; why: string | null; version: string | null; references: Record<string, boolean>;
-  example: { ready: boolean; brain: boolean }; matrices: string[]; steps: { name: string; text: string }[] }
+  example: { ready: boolean; brain: boolean }; matrices: string[];
+  internal_standards?: { id: string; label: string }[]; steps: { name: string; text: string }[] }
 export interface MsiFile { rel: string; name: string; ibd: boolean; size_gb: number; polarity: string | null; n_spectra: number | null;
   pixel_size_um: number | null; mode: string; slide: string }
 export interface MsiFolder { folder: string; folder_label: string; files: MsiFile[]; slides: string[]; modes: string[];
   sheet: { file: string; rows: Record<string, string>[] } | null; missing_ibd: string[] }
 export interface MsiRow { sample_id: string; group: string; slide: string; section: number }
 export interface MsiSetup { rows: MsiRow[]; control?: string; case?: string; species?: string; tissue?: string; matrix?: string;
+  matrix_by_mode?: Record<string, string>; internal_standards?: string;
   pixel_size_um?: number | null; title?: string; description?: string }
 export interface MsiSpec extends MsiSetup { folder?: string; server?: string; folder_label?: string; files: MsiFile[]; transcript?: ScMessage[] }
 export interface MsiJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null;
   modes: string[]; rows: MsiRow[]; species?: string; tissue?: string; control?: string; case?: string; folder_label?: string;
-  description?: string; codebank_version?: string; matrix?: string }
+  description?: string; codebank_version?: string; matrix?: string;
+  matrix_by_mode?: Record<string, string>; internal_standards?: string }
 export interface MsiFigure { file: string; pdf: string; kind: string; legend: string }
 export interface MsiMode { mode: string; sections?: Record<string, string | number | boolean | null>[]; section_figures?: string[];
   mass_accuracy?: Record<string, unknown>; regions: { name: string; kind: string; label: string; sections: number }[];
