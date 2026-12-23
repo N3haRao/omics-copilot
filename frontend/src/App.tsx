@@ -13,6 +13,8 @@ import SingleCell from "./pages/SingleCell";
 import ScRun from "./pages/ScRun";
 import Msi from "./pages/Msi";
 import MsiRun from "./pages/MsiRun";
+import Rare from "./pages/Rare";
+import RareRun from "./pages/RareRun";
 import { CopilotProvider } from "./components/Copilot";
 
 export default function App() {
@@ -25,6 +27,7 @@ export default function App() {
           <NavLink to="/bulk">Bulk RNA-seq</NavLink>
           <NavLink to="/sc">Single-cell</NavLink>
           <NavLink to="/msi">Spatial lipidomics</NavLink>
+          <NavLink to="/rare">Rare disease</NavLink>
           <NavLink to="/runs">My analyses</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
@@ -37,6 +40,8 @@ export default function App() {
           <Route path="/sc/:jobId" element={<ScRun />} />
           <Route path="/msi" element={<Msi />} />
           <Route path="/msi/:jobId" element={<MsiRun />} />
+          <Route path="/rare" element={<Rare />} />
+          <Route path="/rare/:jobId" element={<RareRun />} />
           <Route path="/datasets/:uploadId" element={<Dataset />} />
           <Route path="/fastq" element={<Fastq />} />
           <Route path="/fastq/:jobId" element={<Fastq />} />
