@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
-from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, msi, plots, report, results, secrets_store, server_files, singlecell, uploads
+from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, msi, plots, rare, report, results, secrets_store, server_files, singlecell, uploads
 from .config import settings
 from .jobs import jobs
 from .chat import model as chat_model
@@ -39,6 +39,8 @@ async def lifespan(app: FastAPI):
     singlecell.sc_jobs.recover()
     (msi.root() / "jobs").mkdir(parents=True, exist_ok=True)
     msi.msi_jobs.recover()
+    (rare.root() / "jobs").mkdir(parents=True, exist_ok=True)
+    rare.rare_jobs.recover()
     yield
 
 
@@ -972,6 +974,7 @@ def data_types() -> list[dict]:
     """The kinds of data the site analyses, for the home page."""
     sc = singlecell.status()
     ms = msi.status()
+    rs = rare.status()
     return [
         {"id": "bulk", "title": "Bulk RNA-seq", "status": "ready", "path": "/bulk",
          "description": "Counts tables, GEO datasets or raw FASTQ files: QC, PCA, DESeq2, pathways, splicing and isoforms, comparisons of studies.",
@@ -982,6 +985,9 @@ def data_types() -> list[dict]:
         {"id": "msi", "title": "Spatial lipidomics (MALDI-MSI)", "status": "ready" if ms["available"] else "not_installed", "path": "/msi",
          "description": "Imaging mass spectrometry (imzML) of tissue sections: sections, lipid names, tissue regions (Allen atlas for mouse brain) and group comparisons.",
          "why": ms["why"], "runs": len(msi.msi_jobs.all())},
+        {"id": "rare", "title": "Rare disease (RNA)", "status": "ready" if rs["available"] else "not_installed", "path": "/rare",
+         "description": "One patient's RNA against a reference cohort: genes expressed abnormally, abnormal splicing, one-copy expression, ranked candidate genes with nearby variants.",
+         "why": rs["why"], "runs": len(rare.rare_jobs.all())},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
         {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
@@ -1346,6 +1352,124 @@ def msi_chat(jid: str, body: MsiQuestion) -> dict:
 def msi_chat_reset(jid: str) -> dict:
     _ms(msi.msi_jobs.load, jid)
     return msi.reset_chat(jid)
+
+
+# ---- Rare disease (RNA) ------------------------------------------------------------------------------
+def _rr(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except rare.RareError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except server_files.PickError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except KeyError:
+        _not_found("Rare-disease analysis")
+
+
+@app.get("/api/rare/status")
+def rare_status() -> dict:
+    return rare.status()
+
+
+@app.post("/api/rare/inspect")
+def rare_inspect(body: MsiFolder) -> dict:
+    """A folder on the server (server_files choice '<root>:<path>'): its counts, junction counts, GTF, sample sheet and per-sample files."""
+    def run():
+        path = server_files.resolve(body.server)
+        return {"folder": str(path), "folder_label": body.server, **rare.inspect_folder(path)}
+    return _rr(run)
+
+
+@app.post("/api/rare/example")
+def rare_example() -> dict:
+    return _rr(rare.example_spec)
+
+
+@app.post("/api/rare/assist")
+def rare_assist(body: MsiAssist) -> dict:
+    return rare.assist(body.spec, body.messages, copilot.llm_for(body.model))
+
+
+@app.post("/api/rare/check")
+def rare_check(spec: dict) -> dict:
+    return rare.check(spec)
+
+
+def _rare_folder_ok(spec: dict) -> dict:
+    """The folder must be the example or one the server allows (resolved again here, never trusted from the browser)."""
+    if spec.get("folder") == str(rare.example_dir()):
+        return spec
+    token = spec.get("server")
+    if not token:
+        raise rare.RareError("Choose the folder with your files first.")
+    spec = dict(spec)
+    spec["folder"] = str(server_files.resolve(token))
+    return spec
+
+
+@app.post("/api/rare/jobs")
+def rare_start(spec: dict) -> dict:
+    return _rr(lambda: rare.rare_jobs.start(_rare_folder_ok(spec)))
+
+
+@app.get("/api/rare/jobs")
+def rare_list() -> list[dict]:
+    return [{k: j.get(k) for k in ("id", "title", "status", "created", "finished", "probands", "n_samples")} for j in rare.rare_jobs.all()]
+
+
+@app.get("/api/rare/jobs/{jid}")
+def rare_get(jid: str) -> dict:
+    return _rr(rare.overview, jid)
+
+
+@app.post("/api/rare/jobs/{jid}/cancel")
+def rare_cancel(jid: str) -> dict:
+    return _rr(rare.rare_jobs.cancel, jid)
+
+
+@app.get("/api/rare/jobs/{jid}/candidates")
+def rare_candidates(jid: str, proband: str) -> dict:
+    return _rr(rare.candidates, jid, proband)
+
+
+@app.get("/api/rare/jobs/{jid}/qc")
+def rare_qc(jid: str) -> dict:
+    return _rr(rare.qc_table, jid)
+
+
+@app.get("/api/rare/jobs/{jid}/chart/{name}")
+def rare_chart(jid: str, name: str, proband: str, request: Request = None):
+    return _plot_json(request, {"spec": _rr(rare.chart, jid, name, proband)})
+
+
+@app.get("/api/rare/jobs/{jid}/files/{rel:path}")
+def rare_file(jid: str, rel: str, download: bool = False):
+    p = _rr(rare.safe_file, jid, rel)
+    return FileResponse(p, filename=p.name if download else None, content_disposition_type="attachment" if download else "inline")
+
+
+@app.get("/api/rare/jobs/{jid}/download")
+def rare_download(jid: str):
+    p = _rr(rare.bundle, jid)
+    return FileResponse(p, filename=p.name, media_type="application/zip")
+
+
+@app.get("/api/rare/jobs/{jid}/chat")
+def rare_chat_get(jid: str) -> dict:
+    _rr(rare.rare_jobs.load, jid)
+    return {"transcript": rare.transcript(jid)}
+
+
+@app.post("/api/rare/jobs/{jid}/chat")
+def rare_chat(jid: str, body: MsiQuestion) -> dict:
+    _rr(rare.rare_jobs.load, jid)
+    return rare.chat(jid, body.question.strip(), copilot.llm_for(body.model))
+
+
+@app.delete("/api/rare/jobs/{jid}/chat")
+def rare_chat_reset(jid: str) -> dict:
+    _rr(rare.rare_jobs.load, jid)
+    return rare.reset_chat(jid)
 
 
 # ---- Frontend (built React app) ---------------------------------------------------------------
