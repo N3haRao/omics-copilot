@@ -9,6 +9,7 @@ code, version and settings that produced it.
 |---|---|---|
 | **Bulk RNA-seq** | Available | Counts or FASTQ → QC, PCA, DESeq2, pathways, report; splicing (rMATS, SUPPA2, MAJIQ) and isoforms (DEI/DUI) with IGV and sashimi plots; GEO import; cross-study comparison |
 | **Single-cell RNA-seq** | Available | 10x / Seurat / SCE → QC, doublets, Harmony integration, clusters, SingleR cell types, composition, pseudobulk DESeq2 per cell type |
+| **Rare disease (RNA)** | Available | One patient's RNA against a reference cohort → expression outliers (OUTRIDER), splicing outliers (FRASER 2), one-copy expression, ranked candidate genes with nearby rare variants, QC and identity ([rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank) `rare/` module) |
 | **Spatial lipidomics (MALDI-MSI)** | Available | imzML tissue images → sections, peaks, lipid names, tissue territories and (mouse brain) Allen atlas regions, group comparison with sections as replicates, ion images, publication figures ([msi-codebank](https://github.com/N3haRao/msi-codebank)) |
 | **CUT&RUN / CUT&Tag** | Planned | Peaks, differential binding, annotation (its own code bank) |
 | **ATAC-seq** | Planned | Accessibility peaks, differential accessibility, motifs (its own code bank) |
@@ -86,7 +87,7 @@ Settings: `EXECUTOR_LLM` (`ollama` or `none`), `OLLAMA_MODEL` (default `qwen3:8b
 
 ## Kinds of data on the site
 
-The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), **Spatial lipidomics** (`/msi`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses and comparisons.
+The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), **Spatial lipidomics** (`/msi`), **Rare disease** (`/rare`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses and comparisons.
 
 ## Bulk RNA-seq (`/bulk`)
 
@@ -211,6 +212,29 @@ Runs the code bank's `scrna` module (code bank v0.8.0+) with its own R: `codeban
 5. **Guardrails:** the chat answers from the run's own files. A sentence that gives a cluster another cell type than the code bank's SingleR label, or makes a finding about a sample that the QC flags do not, is labelled as the assistant's own observation, with what the code bank found.
 
 Jobs live in `data/scrna/<id>/` (`job.json`, `samples.csv`, `config.yaml`, `console.log`, `runs/<code-bank run folder>/`); uploads in `data/scrna/uploads/`. Code: `backend/app/singlecell.py`, `frontend/src/pages/SingleCell.tsx`, `ScRun.tsx`, `OmicsHome.tsx`; tests: `backend/tests/test_singlecell.py` (`SCRNA_RSCRIPT=...` adds an end-to-end run of the real module).
+
+## Rare disease (`/rare`)
+
+Runs the `rare/` module of the RNA-seq code bank (`codebank/`, v0.10.0 or later) with its own R: run
+`codebank/rare/install/install_rare.sh` once per server, which makes `$COPILOT_HOME/envs/rare` (or set `RARE_RSCRIPT`)
+with OUTRIDER and FRASER. The site writes a sample sheet and a config, runs `rare/scripts/run_rare.R` and reads the run folder.
+
+1. **Your data:** a folder on the server with a gene counts table (genes x samples) for the patient(s) and a reference
+   cohort of the same tissue and protocol (ideally 50 or more samples), and optionally a GTF, FRASER/DROP junction and
+   splice-site counts (or BAM files), per-sample allele counts (GATK ASEReadCounter), VCFs and a sample sheet. The page
+   recognises each file from its contents and lists what each is used for (editable). **Try the example**: the Kremer
+   et al. 2017 fibroblast cohort (119 samples) with planted expression and one-copy findings and real TIMMDC1 / MCOLN1
+   splicing defects, made once with the code bank's `rare/scripts/make_example_data.R`.
+2. **Tell PoleStarAI about the patient** in the chat: who is the patient, relatives in the data, suspected genes. The
+   setup assistant (`/api/rare/assist`) sets roles, families and the gene panel; it uses only sample IDs that exist and
+   only genes the user names.
+3. **Check and start:** roles, families and sex are editable (the cohort is folded away); checks cover the patient,
+   families, cohort size per analysis, GTF, allele counts and VCFs.
+4. **Results** (`/rare/<id>`): progress per step, then tabs: Overview (in short, one row per patient), Candidate genes
+   (per patient: the ranked table with expression, splicing, one-copy expression, rare variants nearby and whether
+   others share the signal; interactive expression, splicing and allele plots with Explain buttons), Sample quality
+   (flags, PCA, sex check, every sample), Report & methods, Downloads. The chat answers from the results (and about
+   progress while it runs) and always treats a candidate as a lead to confirm, not a diagnosis.
 
 ## Spatial lipidomics (`/msi`)
 
