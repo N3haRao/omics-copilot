@@ -1018,4 +1018,3 @@ def chat(job_id: str, question: str, llm) -> dict:
 def reset_chat(job_id: str) -> dict:
     _chat_path(job_id).unlink(missing_ok=True)
     return {"transcript": []}
-
