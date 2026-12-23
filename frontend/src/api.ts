@@ -749,7 +749,7 @@ export interface MsiFolder { folder: string; folder_label: string; files: MsiFil
   sheet: { file: string; rows: Record<string, string>[] } | null; missing_ibd: string[] }
 export interface MsiRow { sample_id: string; group: string; slide: string; section: number }
 export interface MsiSetup { rows: MsiRow[]; control?: string; case?: string; species?: string; tissue?: string; matrix?: string;
-  matrix_by_mode?: Record<string, string>; internal_standards?: string;
+  matrix_by_mode?: Record<string, string>; internal_standards?: string; plane?: string;
   pixel_size_um?: number | null; title?: string; description?: string }
 export interface MsiSpec extends MsiSetup { folder?: string; server?: string; folder_label?: string; files: MsiFile[]; transcript?: ScMessage[] }
 export interface MsiJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null;
