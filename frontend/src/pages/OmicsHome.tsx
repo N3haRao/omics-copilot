@@ -8,6 +8,7 @@ const STARTERS = [
   "I have RNA-seq counts from treated and untreated cells",
   "I have MALDI imaging of mouse brain sections, wild type and knockout",
   "I have 10x single-cell data from 6 donors",
+  "Which genes look abnormal in my patient's RNA-seq?",
   "Show me an example analysis",
   "Do my two latest studies agree?",
 ];
