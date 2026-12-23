@@ -34,6 +34,7 @@ from .config import settings
 FINAL = {"success", "failed", "cancelled", "interrupted"}
 MATRICES = {"DAN": "C10H10N2", "DHB": "C7H6O4", "CHCA": "C10H7NO3", "9-AA": "C13H10N2", "norharmane": "C11H8N2"}
 # Internal-standard mixtures sprayed over the sections (the code bank's reference/internal_standards.yaml).
+PLANES = ("auto", "coronal", "sagittal")
 INTERNAL_STANDARDS = {"splash_msi": "Avanti MSI SPLASH (deuterated lipids, 13 classes)"}
 
 
@@ -269,6 +270,8 @@ different modes share the slide name), the current setup, and the conversation. 
   which ion mode they are (e.g. "the MALDI-2 files are positive", "S4 is negative"): {file, mode} with mode
   negative, positive, metabolite_negative or metabolite_positive. Never guess a polarity the user did not give;
   if files are unknown and the user has not said, ask which ion mode each kind of file is.
+- plane: how brain sections were cut, "coronal" or "sagittal", if the user says it; else "auto" (the atlas step
+  then works it out from the data).
 - pixel_size_um only if the user says it.
 Keep what the current setup already has unless the user changes it. If something essential is missing (which section
 is which group), ask in 'answer' and leave those rows out rather than guessing."""
@@ -287,6 +290,7 @@ SETUP_SCHEMA = {
             "mode": {"type": "string"}, "matrix": {"type": "string", "enum": [*MATRICES, "none"]}},
             "required": ["mode", "matrix"]}},
         "internal_standards": {"type": "string", "enum": ["none", *INTERNAL_STANDARDS]},
+        "plane": {"type": "string", "enum": list(PLANES)},
         "file_modes": {"type": "array", "maxItems": 400, "items": {"type": "object", "properties": {
             "file": {"type": "string"}, "mode": {"type": "string", "enum": list(MODES)}}, "required": ["file", "mode"]}},
         "pixel_size_um": {"type": ["number", "null"]},
@@ -306,7 +310,7 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
     files = spec.get("files") or []
     slides = sorted({f["slide"] for f in files})
     current = {k: spec.get(k) for k in ("rows", "control", "case", "species", "tissue", "matrix", "matrix_by_mode",
-                                         "internal_standards", "pixel_size_um", "title")}
+                                         "internal_standards", "plane", "pixel_size_um", "title")}
     user = json.dumps({"files": [{k: f.get(k) for k in ("name", "mode", "slide", "polarity", "n_spectra")} for f in files],
                        "slides": slides, "current_setup": current,
                        "conversation": [{"from": m.get("role"), "text": str(m.get("text", ""))[:1500]} for m in messages[-10:]]})
@@ -338,6 +342,8 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
         new["matrix_by_mode"] = by_mode if len(set(by_mode.values())) > 1 or len(by_mode) < len(modes) else {}
         if by_mode and not new["matrix_by_mode"]:      # the same matrix everywhere: just the shared one
             new["matrix"] = next(iter(by_mode.values()))
+    if a.get("plane") in ("coronal", "sagittal") or (a.get("plane") == "auto" and not current.get("plane")):
+        new["plane"] = a["plane"]
     if a.get("internal_standards") in ("none", *INTERNAL_STANDARDS):
         new["internal_standards"] = a["internal_standards"]
     if isinstance(a.get("pixel_size_um"), (int, float)) and 1 <= a["pixel_size_um"] <= 1000:
@@ -417,9 +423,11 @@ def check(spec: dict) -> dict:
     sp, ti = (spec.get("species") or "").lower(), (spec.get("tissue") or "").lower()
     if sp in ("mouse", "mus musculus") and ("brain" in ti or ti in ("cortex", "hippocampus", "cerebellum", "striatum")):
         atlas = references()["allen_atlas"]
+        pl = spec.get("plane") if spec.get("plane") in ("coronal", "sagittal") else None
         add("pass" if atlas else "warn", "Mouse brain: each section will be registered to the Allen mouse brain atlas, and the "
-            "groups also compared in white matter, cortex, hippocampus and other regions (coronal or sagittal sections: "
-            "the plane is found from the data)."
+            "groups also compared in white matter, cortex, hippocampus and other regions ("
+            + (f"{pl} sections" if pl else "coronal or sagittal: the plane is found from the data; say it if you know it")
+            + ")."
             + ("" if atlas else " The atlas is not cached yet; it will be downloaded on first use."))
     else:
         add("pass", "Regions: the whole section plus tissue territories found in the data"
@@ -524,6 +532,8 @@ class MsiManager:
                   "acquisition": {"matrix_formula": MATRICES.get(mat), "pixel_size_um": spec.get("pixel_size_um") or None}}
         if ist:
             params["internal_standards"] = ist
+        if spec.get("plane") in ("coronal", "sagittal"):
+            params["regions"] = {"atlas_plane": spec["plane"]}
         import yaml
         (d / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
         job = {"id": job_id, "kind": "msi", "status": "queued", "created": _now(), "started": None, "finished": None, "error": None,
@@ -532,7 +542,7 @@ class MsiManager:
                "modes": modes, "rows": spec["rows"], "control": spec.get("control"), "case": spec.get("case"),
                "species": sp, "tissue": ti, "matrix": mat,
                "matrix_by_mode": {m: mats[m] for m in modes} if len(set(mats.values())) > 1 else {},
-               "internal_standards": ist or "none", "transcript": spec.get("transcript") or [],
+               "internal_standards": ist or "none", "plane": spec.get("plane") or "auto", "transcript": spec.get("transcript") or [],
                "codebank_version": codebank_version()}
         self._save(job)
         self._pool.submit(self._run, job_id)
@@ -920,8 +930,78 @@ def bundle(job_id: str) -> Path:
 
 
 # ---- Results chat ------------------------------------------------------------------------------------------
-CHAT_PROMPT = """You answer questions about one finished spatial lipidomics (MALDI-MSI) analysis made with the lab's code
-bank, for a biologist without a computational background. Answer only from the results given; give numbers exactly as
+# Typical share of the run time per step (measured on Orbitrap-size raw files of mouse brain, atlas on); used to
+# estimate the time left from the steps already done.
+STEP_SHARE = {"MS01_validate_inputs": 0.01, "MS02_tissue_qc": 0.31, "MS03_peaks": 0.17, "MS04_annotate": 0.01,
+              "MS05_normalize": 0.04, "MS06_spatial": 0.09, "MS07_regions": 0.27, "MS08_differential": 0.08,
+              "MS09_figures": 0.02, "MS10_report": 0.002}
+
+
+def _input_gb(d: Path) -> float:
+    try:
+        df = pd.read_csv(d / "sample_sheet.csv", dtype=str, keep_default_na=False)
+    except Exception:  # noqa: BLE001
+        return 0.0
+    paths = {v for c in df.columns if c.startswith("imzml_") for v in df[c] if v}
+    gb = 0.0
+    for v in paths:
+        p = Path(v)
+        for q in (p, p.with_suffix(".ibd"), p.with_suffix(".IBD")):
+            if q.exists():
+                gb += q.stat().st_size / 1e9
+    return gb
+
+
+def _minutes(sec: float) -> str:
+    m = sec / 60
+    return "under a minute" if m < 1 else f"about {round(m)} minute{'s' if round(m) != 1 else ''}" if m < 90 else \
+        f"about {m / 60:.1f} hours"
+
+
+def run_info(job_id: str) -> dict:
+    """Where the analysis is: status, steps done (with their times), the current step and an estimate of the time left."""
+    d = _job_dir(job_id)
+    job = msi_jobs.load(job_id)
+    steps = progress(d, job)
+    info = {"status": job["status"], "started": job.get("started"), "finished": job.get("finished"),
+            "steps": [{"step": s["text"], "status": s["status"], **({"took": _minutes(s["seconds"])} if s.get("seconds") else {})}
+                      for s in steps]}
+    if job.get("error"):
+        info["error"] = job["error"]
+    try:
+        t0 = datetime.fromisoformat(job["started"]) if job.get("started") else None
+    except ValueError:
+        t0 = None
+    now = datetime.now(t0.tzinfo) if t0 and t0.tzinfo else datetime.now()
+    elapsed = (now - t0).total_seconds() if t0 else 0.0
+    if job["status"] in ("queued", "running"):
+        cur = next((s for s in steps if s["status"] == "running"), None)
+        info["now"] = cur["text"] if cur else ("waiting for another analysis to finish" if job["status"] == "queued" else "starting")
+        info["elapsed"] = _minutes(elapsed)
+        done_sec = sum(float(s["seconds"] or 0) for s in steps if s["status"] == "done")
+        done_share = sum(STEP_SHARE.get(s["name"], 0) for s in steps if s["status"] == "done")
+        gb = _input_gb(d)
+        brain = (job.get("species") == "mouse" and "brain" in (job.get("tissue") or ""))
+        guess = 30 * gb + (75 * len(job.get("rows") or []) if brain else 0) + 60    # seconds: ~30 s per GB read, ~1 min per atlas fit
+        total = done_sec / done_share if done_share >= 0.3 and done_sec > 0 else max(guess, elapsed * 1.1)
+        left = max(total - elapsed, 30)
+        info["estimated_time_left"] = f"{_minutes(left)} (rough estimate from the input size, {gb:.0f} GB, and the steps done so far)"
+        info["what_you_get"] = ("When it finishes: the lipids that differ between the groups in the whole section and in each "
+                                "region (atlas regions for mouse brain), lipid classes, ion images of every section, "
+                                "publication-ready figures with legends, Excel tables and a methods paragraph.")
+    elif t0 and job.get("finished"):
+        try:
+            info["took"] = _minutes((datetime.fromisoformat(job["finished"]) - t0).total_seconds())
+        except ValueError:
+            pass
+    return info
+
+
+CHAT_PROMPT = """You answer questions about one spatial lipidomics (MALDI-MSI) analysis made with the lab's code
+bank, for a biologist without a computational background. 'run' says where the analysis is (status, the step it is
+on, the steps done and how long they took, the estimated time left, what it will produce): use it for questions about
+progress, time and what is coming. If the analysis is still running, the results are not there yet: say so, and
+answer from 'run'. Otherwise answer only from the results given; give numbers exactly as
 written there with the lipid and region they belong to. Sections (or animals), never pixels, are the replicates. A
 lipid counts as changed only if q < 0.05 in that region. If a result has normalisation_check = "differs", say that it
 may be a side effect of normalisation (another abundant lipid changed) and should be checked. Names marked * are
@@ -935,13 +1015,18 @@ CHAT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"},
 
 
 def chat_context(job_id: str, question: str = "") -> dict:
-    rd = _rd(job_id)
     job = msi_jobs.load(job_id)
+    if job["status"] != "success":
+        return {"title": job.get("title"), "description": job.get("description"), "control": job.get("control"),
+                "case": job.get("case"), "species": job.get("species"), "tissue": job.get("tissue"),
+                "sections": len(job.get("rows") or []), "run": run_info(job_id)}
+    rd = _rd(job_id)
     design = _json(rd / "MS01_validate_inputs" / "design.json")
     ctx = {"title": job.get("title"), "description": job.get("description"), "control": job.get("control"), "case": job.get("case"),
            "species": design.get("species"), "tissue": design.get("tissue_type"), "paired": design.get("paired"),
            "sections_per_group": design.get("n_per_group"), "headline": headline(rd, job),
-           "warnings": (_json(rd / "MS01_validate_inputs" / "validation.json").get("warnings") or [])[:6]}
+           "warnings": (_json(rd / "MS01_validate_inputs" / "validation.json").get("warnings") or [])[:6],
+           "run": run_info(job_id)}
     reg = _json(rd / "MS07_regions" / "summary.json")
     ctx["regions_method"] = reg.get("method")
     modes = {}
@@ -1008,7 +1093,7 @@ def chat(job_id: str, question: str, llm) -> dict:
         t.append({"role": "assistant", "text": dedupe_answer(str(a.get("answer") or "").strip()) or "Sorry, I have no answer.",
                   "files": [str(f) for f in a.get("files") or []][:6], "model": getattr(llm, "name", None), "at": _now()})
     except KeyError:
-        t.append({"role": "assistant", "text": "The results are not ready yet; ask again when the analysis has finished.", "at": _now()})
+        t.append({"role": "assistant", "text": "The analysis has not started yet; ask again in a minute.", "at": _now()})
     except Exception as e:  # noqa: BLE001
         t.append({"role": "assistant", "text": f"The assistant is not available right now ({e}). The results are in the tabs.", "at": _now()})
     _chat_path(job_id).write_text(json.dumps(t, indent=1))
