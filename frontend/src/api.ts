@@ -656,6 +656,23 @@ export const api = {
     ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, json({ question, model })),
     resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, { method: "DELETE" }),
   },
+  rare: {
+    status: () => request<RareStatus>("/api/rare/status"),
+    inspect: (server: string) => request<RareFolder>("/api/rare/inspect", json({ server })),
+    example: () => request<RareFolder & RareSetup & { description: string; min_cohort: number }>("/api/rare/example", { method: "POST" }),
+    assist: (spec: RareSpec, messages: { role: string; text: string }[], model: ChatModelId) =>
+      request<{ answer: string; setup: RareSetup; changes: string[] }>("/api/rare/assist", json({ spec, messages, model })),
+    check: (spec: RareSpec) => request<{ ok: boolean; lines: { status: string; text: string }[] }>("/api/rare/check", json(spec)),
+    start: (spec: RareSpec) => request<RareJob>("/api/rare/jobs", json(spec)),
+    jobs: () => request<RareJob[]>("/api/rare/jobs"),
+    job: (id: string) => request<RareOverview>(`/api/rare/jobs/${id}`),
+    cancel: (id: string) => request<RareJob>(`/api/rare/jobs/${id}/cancel`, { method: "POST" }),
+    candidates: (id: string, proband: string) => request<{ rows: RareCandidate[] }>(`/api/rare/jobs/${id}/candidates?proband=${encodeURIComponent(proband)}`),
+    qc: (id: string) => request<{ rows: Record<string, string | number | boolean | null>[] }>(`/api/rare/jobs/${id}/qc`),
+    chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/rare/jobs/${id}/chat`),
+    ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/rare/jobs/${id}/chat`, json({ question, model })),
+    resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/rare/jobs/${id}/chat`, { method: "DELETE" }),
+  },
   copilot: {
     status: () => request<CopilotStatus>("/api/copilot/status"),
     guide: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
@@ -771,3 +788,22 @@ export interface MsiIonIndex { peaks: { i: number; peak_id: string; label: strin
   sections: string[]; groups: string[]; pixel_size_um: number | null }
 export interface MsiImages { sections: { name: string; group?: string; width: number; height: number; data: string }[] }
 export const msiFileUrl = (id: string, rel: string, download = false) => `/api/msi/jobs/${id}/files/${rel}` + (download ? "?download=true" : "");
+
+
+// ---- Rare disease (RNA) ------------------------------------------------------------------------------------------
+export interface RareStatus { available: boolean; why: string | null; example: { ready: boolean }; roles: string[]; steps: { name: string; text: string }[] }
+export interface RareFile { rel: string; name: string; size_mb: number; kind: string; samples?: string[]; sample?: string }
+export interface RareRow { sample_id: string; role: string; family_id?: string; sex?: string; allele_counts?: string; vcf?: string; bam?: string }
+export interface RareFolder { folder: string; folder_label: string; files: RareFile[]; pick: Record<string, string>; rows: RareRow[] }
+export interface RareSetup { rows: RareRow[]; candidate_genes?: string[]; title?: string; description?: string; min_cohort?: number }
+export interface RareSpec extends RareSetup { folder?: string; server?: string; folder_label?: string; files: RareFile[]; pick: Record<string, string>; transcript?: ScMessage[] }
+export interface RareJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null;
+  probands: string[]; n_samples: number; description?: string; candidate_genes?: string[]; folder_label?: string }
+export interface RareCandidate { rank: number; gene: string; expression: string | null; splicing: string | null; mae: string | null; n_rna_signals: number;
+  candidate_panel: boolean; rare_variants: number | null; variant_list: string | null; same_outlier_in_family: string | null; same_outlier_in_cohort: number | null;
+  mae_common_in_cohort?: boolean; min_p?: number | null }
+export interface RareOverview { job: RareJob; progress: { name: string; text: string; status: string; seconds: number | null }[]; status: RareStatus; done: boolean;
+  run_summary?: { status: string; warnings?: string[] }; validation?: { checks: { id: string; status: string; message: string }[] };
+  headline?: string[]; qc?: Record<string, string[] | Record<string, unknown>>; summaries?: Record<string, Record<string, unknown>>;
+  figures?: { file: string; legend: string }[]; report?: string; methods?: string }
+export const rareFileUrl = (id: string, rel: string, download = false) => `/api/rare/jobs/${id}/files/${rel}` + (download ? "?download=true" : "");
