@@ -72,6 +72,12 @@ What the site has:
   tissue regions (for mouse brain: the Allen brain atlas regions, automatically) and compares the groups with each
   section as one sample. Results: what changed (interactive volcano and table), ion images, region maps, lipid classes,
   publication figures (PNG and PDF) and an Excel workbook. There is a mouse brain example.
+- Rare disease (/rare): one patient's RNA (or several patients and relatives) against a reference cohort of other people's
+  RNA of the same tissue and protocol (ideally 50 or more samples): genes expressed far too low or too high (OUTRIDER),
+  abnormal splicing (FRASER 2), genes expressed from one copy only, and a ranked list of candidate genes per patient with
+  the rare variants nearby (from a VCF). Files in a folder on the server; say in the chat who is the patient, the family
+  and the suspected genes. An outlier is evidence to review, not a diagnosis. There is an example (three patients against
+  a 119-sample fibroblast cohort).
 - Comparing studies: there is no separate page in the menu; ask in this chat, e.g. "compare my airway study with the
   GEO one" or "do my two latest studies agree?", and a button starts the comparison. Earlier comparisons are listed
   under My analyses. To compare with a published table, the comparison page (/compare) takes an upload.
@@ -89,7 +95,7 @@ GUIDE_SCHEMA_BASE = {
     "required": ["answer", "actions"],
 }
 
-PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/msi": "Spatial lipidomics",
+PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/msi": "Spatial lipidomics", "/rare": "Rare disease (RNA)",
          "/runs": "My analyses", "/compare": "Compare with a published table", "/fastq": "Start from FASTQ files",
          "/settings": "Settings"}
 
@@ -112,6 +118,9 @@ def allowed_actions() -> dict[str, str]:
     from . import msi
     for j in msi.msi_jobs.all()[:6]:
         out[f"open:/msi/{j['id']}"] = f"open the spatial lipidomics analysis {j.get('title')} ({j.get('status')})"
+    from . import rare
+    for j in rare.rare_jobs.all()[:6]:
+        out[f"open:/rare/{j['id']}"] = f"open the rare-disease analysis {j.get('title')} ({j.get('status')})"
     return out
 
 
