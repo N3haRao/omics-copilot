@@ -2,6 +2,7 @@
 Python are installed) a real run read back through every results endpoint."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -118,6 +119,48 @@ def test_matrix_per_mode_and_internal_standards(tmp_path, monkeypatch):
     job2 = msi.msi_jobs.start({**full, "matrix_by_mode": {}, "internal_standards": "none"})
     p2 = yaml.safe_load((tmp_path / "home" / "msi" / "jobs" / job2["id"] / "params.yaml").read_text())
     assert "internal_standards" not in p2 and all("matrix" not in m for m in p2["modes"].values())
+
+
+def test_chat_answers_progress_while_running(tmp_path, monkeypatch):
+    """'How long will it take?' while the analysis runs: the chat gets where the run is and an estimate."""
+    rows = [{"sample_id": f"{g}_{s}", "group": g, "slide": s, "section": i + 1}
+            for s in ("slide_e", "slide_f") for i, g in enumerate(("WT", "KO"))]
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "home")
+    monkeypatch.setattr(msi.msi_jobs._pool, "submit", lambda *a, **k: None)
+    job = msi.msi_jobs.start(spec_for(tmp_path, rows))
+    msi.msi_jobs._update(job["id"], status="running", started=msi._now())
+    rd = tmp_path / "home" / "msi" / "jobs" / job["id"] / "runs" / "r1"
+    rd.mkdir(parents=True)
+    (rd / "run_status.json").write_text(json.dumps({"done": ["MS01_validate_inputs", "MS02_tissue_qc"], "current_step": "MS03_peaks",
+                                                    "seconds_MS01_validate_inputs": 6, "seconds_MS02_tissue_qc": 300}))
+    info = msi.run_info(job["id"])
+    assert info["now"].startswith("Finding the peaks") and "estimated_time_left" in info and "what_you_get" in info
+    assert info["steps"][1]["took"] == "about 5 minutes"
+    llm = ScriptedLLM([{"answer": "About 15 minutes left.", "files": []}])
+    t = msi.chat(job["id"], "How long will it take?", llm)["transcript"]
+    assert t[-1]["text"] == "About 15 minutes left."
+    sent = json.loads(llm.calls[0]["user"])
+    assert sent["results"]["run"]["status"] == "running" and "estimated_time_left" in sent["results"]["run"]
+
+
+def test_plane_from_the_conversation_reaches_the_code_bank(tmp_path, monkeypatch):
+    rows = [{"sample_id": f"{g}_{s}", "group": g, "slide": s, "section": i + 1}
+            for s in ("slide_e", "slide_f") for i, g in enumerate(("WT", "KO"))]
+    spec = spec_for(tmp_path, rows)
+    llm = ScriptedLLM([{"answer": "Sagittal sections noted.", "rows": [], "control": "WT", "case": "KO", "species": "mouse",
+                        "tissue": "brain", "matrix": "DHB", "plane": "sagittal"}])
+    r = msi.assist(spec, [{"role": "user", "text": "these are sagittal mouse brain sections"}], llm)
+    assert r["setup"]["plane"] == "sagittal" and "plane" in r["changes"]
+    full = {**spec, **r["setup"]}
+    assert any("sagittal sections" in l["text"] for l in msi.check(full)["lines"])
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "home")
+    monkeypatch.setattr(msi.msi_jobs._pool, "submit", lambda *a, **k: None)
+    import yaml
+    job = msi.msi_jobs.start(full)
+    params = yaml.safe_load((tmp_path / "home" / "msi" / "jobs" / job["id"] / "params.yaml").read_text())
+    assert params["regions"] == {"atlas_plane": "sagittal"} and job["plane"] == "sagittal"
+    job2 = msi.msi_jobs.start({**full, "plane": "auto"})
+    assert "regions" not in yaml.safe_load((tmp_path / "home" / "msi" / "jobs" / job2["id"] / "params.yaml").read_text())
 
 
 def test_old_codebank_warns_about_internal_standards(tmp_path, monkeypatch):
