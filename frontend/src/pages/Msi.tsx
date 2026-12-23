@@ -234,6 +234,11 @@ export default function Msi() {
               <label className="field" key={mode || "all"}><span>Matrix{mode ? ` (${mode.replace(/_/g, " ")})` : ""}</span>
                 <select value={(mode && setup.matrix_by_mode?.[mode]) || setup.matrix || "unknown"} onChange={(e) => setMatrix(mode, e.target.value)}>
                   <option value="unknown">Not sure</option>{(status?.matrices ?? []).map((m) => <option key={m}>{m}</option>)}<option value="none">None</option></select></label>))}
+            {(setup.species ?? "").toLowerCase().includes("mouse") && (setup.tissue ?? "").toLowerCase().includes("brain") && (
+              <label className="field" title="How the brain was sectioned; the atlas step works it out if you are not sure.">
+                <span>Sections cut</span>
+                <select value={setup.plane ?? "auto"} onChange={(e) => setSetup({ ...setup, plane: e.target.value })}>
+                  <option value="auto">Not sure (find out)</option><option value="coronal">Coronal</option><option value="sagittal">Sagittal</option></select></label>)}
             <label className="field" title="A mix of labelled lipids sprayed over the sections. Its peaks are set aside, so they are not reported as lipid changes.">
               <span>Internal standards sprayed</span>
               <select value={setup.internal_standards ?? "none"} onChange={(e) => setSetup({ ...setup, internal_standards: e.target.value })}>
@@ -270,5 +275,5 @@ export default function Msi() {
 
 const CHANGE_LABEL: Record<string, string> = {
   rows: "the sample table", control: "the control group", case: "the compared group", species: "the species", tissue: "the tissue",
-  file_modes: "the ion mode of the files", matrix: "the matrix", matrix_by_mode: "the matrix per ion mode", internal_standards: "the internal standards", pixel_size_um: "the pixel size", title: "the name",
+  file_modes: "the ion mode of the files", plane: "how the sections were cut", matrix: "the matrix", matrix_by_mode: "the matrix per ion mode", internal_standards: "the internal standards", pixel_size_um: "the pixel size", title: "the name",
 };
