@@ -23,7 +23,7 @@ Trial use with public data only.
 
 - **Code banks do the analysis.** Each family of data has a versioned library of tested R scripts with a manifest that
   describes every step, parameter, output, allowed method and figure. RNA-seq (bulk and single-cell) uses
-  [rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank), included here as the `codebank/` git submodule; new
+  [rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank), a repository of its own like every code bank; new
   data types get their own code bank (for example a CUT&RUN code bank), so each can be tested and released on its own.
 - **The site never writes analysis code.** It fills in the code bank's documented parameters, checks them against the
   manifest, runs the code bank, and reads its result files. New modules, settings, figures and tables in a code bank
@@ -46,14 +46,14 @@ with guardrails; then single-cell RNA-seq and the multi-omics start page).
 You need R 4.3 or newer, Python 3.11 or newer, Node.js 20 or newer and git.
 
 ```bash
-git clone --recurse-submodules https://github.com/N3haRao/omics-copilot.git
-cd omics-copilot
+git clone https://github.com/N3haRao/omics-copilot.git
+git clone https://github.com/N3haRao/rnaseq-codebank.git    # next to the site: the site finds ../rnaseq-codebank
 
 # 1. R packages for the code bank (once, takes a while) and the example datasets
-cd codebank
+cd rnaseq-codebank
 Rscript scripts/00_setup_environment.R
 Rscript scripts/make_example_data.R          # airway, pasilla, gse60450 (downloaded from GEO)
-cd ..
+cd ../omics-copilot
 
 # 2. Start the site (builds the frontend and Python environment the first time)
 ./start.sh
@@ -381,7 +381,7 @@ cd backend && .venv/bin/pytest
 cd frontend && npm run typecheck
 ```
 
-Settings (environment variables): `CODEBANK_DIR` (default `./codebank`), `OMICS_DATA_DIR` (default `./data`), `RSCRIPT`, `MAX_UPLOAD_MB` (default 300), `SERVER_FILE_ROOTS` (extra folders the input browser may show; see Splicing & isoforms).
+Settings (environment variables): `CODEBANK_DIR` (default: `$COPILOT_HOME/codebank-live`, `$COPILOT_HOME/codebank`, `$COPILOT_HOME/rnaseq-codebank` or `../rnaseq-codebank`, the first that exists), `OMICS_DATA_DIR` (default `./data`), `RSCRIPT`, `MAX_UPLOAD_MB` (default 300), `SERVER_FILE_ROOTS` (extra folders the input browser may show; see Splicing & isoforms).
 
 ## Layout
 
@@ -417,18 +417,22 @@ frontend/src/
                       Run (progress & results), Igv, Fastq, SingleCell and ScRun (single-cell), Runs,
                       Compare (pick studies) and Comparison (results)
   components/         shared UI, gene table, pathways, splicing & isoforms, interactive charts and figure cards
-codebank/             git submodule: rnaseq-codebank (bulk and single-cell RNA-seq); other data types get their own code bank
 ops/release           integrate / approve / preview / status / rollback of code bank releases (docs/RELEASES.md)
 containers/           Apptainer images and the SLURM jobs for Ada (site, release, FASTQ)
 ```
 
 ## Updating the code bank
 
-**On the server (Ada):** the site runs from `$COPILOT_HOME/copilot` with the code bank in `$COPILOT_HOME/codebank-live`, not the submodule. A bioinformatician releases with `scripts/release.sh`; the site checks itself against the release in a staging copy, the release agent (an open-weight coding model) fixes it if needed, and the bioinformatician who released it approves. Step by step: [docs/RELEASES.md](docs/RELEASES.md).
+**On the server (Ada):** the site runs from `$COPILOT_HOME/copilot` with the code bank in `$COPILOT_HOME/codebank-live`. A bioinformatician releases with `scripts/release.sh`; the site checks itself against the release in a staging copy, the release agent (an open-weight coding model) fixes it if needed, and the bioinformatician who released it approves. Step by step: [docs/RELEASES.md](docs/RELEASES.md).
 
-**In this repository (development):** the submodule is pinned to one code-bank commit, which every run records in its provenance. After a new code-bank release:
+**Every code bank is its own repository**, found by folder, never a submodule of the site. Updating one never needs a
+commit to the site:
 
-```bash
-cd codebank && git fetch --tags && git checkout v0.2.1 && cd ..
-git add codebank && git commit -m "Use code bank v0.2.1"
-```
+| Code bank | Folder on the server (or set) | Update |
+|---|---|---|
+| RNA-seq (bulk, single-cell, rare disease) | `$COPILOT_HOME/codebank` (`CODEBANK_DIR`) | `git pull` there, then `scripts/release.sh X.Y.Z` and `ops/release approve vX.Y.Z` (the site runs the approved release, `codebank-live`) |
+| Spatial lipidomics | `$COPILOT_HOME/msi-codebank` (`MSI_CODEBANK`) | `git pull` there |
+| DNA methylation | `$COPILOT_HOME/wgbs-codebank` (`WGBS_CODEBANK`) | `git pull` there |
+
+Every run records the code bank's version and commit in its provenance. On a laptop, clone a code bank next to the site
+(`../rnaseq-codebank`) or set its variable in `.env`.
