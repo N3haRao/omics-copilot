@@ -81,16 +81,17 @@ ollama run qwen3:8b "Reply with one word: hello" --think=false
 # STEP 5. Download the website and the code bank from GitHub
 # -----------------------------------------------------------------------------
 mkdir -p ~/projects && cd ~/projects
-git clone --recurse-submodules -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
+git clone -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
+git clone https://github.com/N3haRao/rnaseq-codebank.git     # the code bank, next to the site (it finds it there)
+ls rnaseq-codebank               # should list scripts, R, config, ... (the code bank)
 cd bulk-rnaseq-copilot
-ls codebank                      # should list scripts, R, config, ... (the code bank)
 # TROUBLESHOOTING
 # - "destination path 'bulk-rnaseq-copilot' already exists": you cloned before.
 #   Update it instead:
 #       cd ~/projects/bulk-rnaseq-copilot
 #       git pull
-#       git submodule update --init --recursive
-# - "codebank" is empty:  git submodule update --init --recursive
+#       cd ../rnaseq-codebank && git pull
+# - start.sh says "No RNA-seq code bank found": clone it next to the site (the second command above).
 # - GitHub asks for a username/password: the repositories must be reachable from
 #   your account. Sign in with  brew install gh && gh auth login  and clone again.
 
@@ -98,7 +99,7 @@ ls codebank                      # should list scripts, R, config, ... (the code
 # -----------------------------------------------------------------------------
 # STEP 6. Install the R packages for the analysis (once; 10-30 minutes)
 # -----------------------------------------------------------------------------
-cd ~/projects/bulk-rnaseq-copilot/codebank
+cd ~/projects/rnaseq-codebank
 Rscript scripts/00_setup_environment.R
 Rscript scripts/00_setup_environment.R --check     # every "required" package should have a version
 # Packages for the optional isoform analysis (DEI / DUI) and for comparing human with mouse studies (babelgene), about 5 minutes:
@@ -228,7 +229,7 @@ cd ~/projects/bulk-rnaseq-copilot
 #   up with the groups, or too few samples left). Rephrase, or edit the card directly.
 # - "Send" stays grey on the start page: both tables must be attached.
 # - The setup card has no colour/shape options under "Edit the setup directly": the
-#   code bank is older than v0.2.0 ->  git submodule update --init --recursive
+#   code bank is older than v0.2.0 ->  cd ~/projects/rnaseq-codebank && git pull
 # - "Download PowerPoint" fails: run  ./start.sh  again (it installs python-pptx).
 # - Splicing & isoforms tab says the code bank has no modules: update (step 10).
 # - Isoform analysis fails with "Package 'DEXSeq' is not installed": the extra packages in step 6.
@@ -282,10 +283,9 @@ cd ~/projects/bulk-rnaseq-copilot && ./start.sh
 # -----------------------------------------------------------------------------
 cd ~/projects/bulk-rnaseq-copilot
 git pull
-git submodule update --init --recursive
+(cd ../rnaseq-codebank && git pull)   # the code bank is its own repository: update it the same way
 ./start.sh                       # rebuilds the website automatically if it changed
-# The code bank comes along automatically (it is pinned in the site; the submodule command
-# above switches it to the right version). New R packages may be needed: run step 6 again.
+# New R packages may be needed after a code bank update: run step 6 again.
 # TROUBLESHOOTING
 # - "Your local changes would be overwritten": you edited files. Keep a copy of
 #   your changes, then:  git stash  &&  git pull  (and  git stash pop  to restore).
