@@ -307,8 +307,8 @@ def _review(pending, info, prev, changelog, first, final, agent_res, diffstat, d
 
 # ---- approve / rollback / status ---------------------------------------------------------------------
 def _site_changed(site: Path) -> str:
-    """Uncommitted changes to the live site's tracked files. Its codebank/ submodule is left out: the site runs the
-    code bank from codebank-live, and after pulling a submodule update the folder is often still at the old commit."""
+    """Uncommitted changes to the live site's tracked files. A codebank/ submodule left over from older versions of
+    the site is ignored: the site runs the code bank from codebank-live."""
     return git(site, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
 
 
