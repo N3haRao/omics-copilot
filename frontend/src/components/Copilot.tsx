@@ -55,7 +55,8 @@ export function useExplainFigure() { return useContext(RegistryCtx).explain; }
 const LS = { model: "copilot.model", open: "copilot.open", guide: "copilot.guide" };
 // "compare this study with the airway one", "do my two studies agree?"
 const COMPARE_RE = /\b(compar(e|es|ed|ing|ison)|agree|overlap)\b/i;
-const STUDY_RE = /\b(stud(y|ies)|analys[ie]s|runs?|datasets?|experiments?|this one|with|and)\b/i;
+// only when the message is about studies or analyses: "compare KO with WT" while setting up groups is not a comparison of studies
+const STUDY_RE = /\b(stud(y|ies)|analys[ie]s|runs?|datasets?|experiments?|this one|that one|the (geo|other|latest|earlier) one)\b/i;
 const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } },
