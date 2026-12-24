@@ -29,8 +29,10 @@ export type BoxSpec = {
   notes?: string[];                          // a line per box in its tooltip
 };
 export type LineSpec = {
-  type: "line"; series: { name: string; group?: string; x: number[]; y: number[] }[];
+  type: "line"; series: { name: string; group?: string; x: number[]; y: number[]; width?: number }[];
   rug?: number[]; rugLabels?: string[]; refLines?: number[];   // tick marks under the curve (GSEA: the set's genes)
+  xTicks?: { at: number; label: string }[];                    // named x positions instead of numbers (e.g. TSS, TES)
+  shade?: [number, number]; vRefs?: number[]; valueSuffix?: string;   // shaded x band, vertical lines, unit in the tooltip
 };
 export type DotGridSpec = {
   type: "dotgrid"; rows: string[]; cols: string[]; size: (number | null)[][]; color: (number | null)[][]; text?: string[][];
@@ -379,7 +381,7 @@ function Line({ s, name }: { s: LineSpec & ChartSpec; name: string }) {
   for (const x of s.series) { for (const v of x.x) { x0 = Math.min(x0, v); x1 = Math.max(x1, v); } for (const v of x.y) { y1 = Math.max(y1, v); y0 = Math.min(y0, v); } }
   if (!Number.isFinite(x0)) { x0 = 0; x1 = 1; y1 = 1; }
   const yspan = (y1 - y0) || 1; y1 += yspan * 0.06; if (y0 < 0) y0 -= yspan * 0.06;
-  const M = { l: 58, r: 12, t: 8, b: 40 }, height = s.height ?? 340, plotW = w - M.l - M.r, plotH = height - M.t - M.b;
+  const M = { l: 58, r: s.xTicks ? 40 : 12, t: 8, b: 40 }, height = s.height ?? 340, plotW = w - M.l - M.r, plotH = height - M.t - M.b;
   const X = (v: number) => M.l + ((v - x0) / (x1 - x0 || 1)) * plotW, Y = (v: number) => M.t + plotH - ((v - y0) / (y1 - y0 || 1)) * plotH;
   return (
     <div>
@@ -389,14 +391,24 @@ function Line({ s, name }: { s: LineSpec & ChartSpec; name: string }) {
       <div ref={ref} className="chart-wrap">
         <svg ref={svg} width={w} height={height} xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: "system-ui, sans-serif", fontSize: 11 }}>
           <rect width={w} height={height} fill={C.surface} />
-          {ticks(x0, x1, 6).map((t) => <g key={"x" + t}><line x1={X(t)} x2={X(t)} y1={M.t} y2={M.t + plotH} stroke={C.border} /><text x={X(t)} y={M.t + plotH + 14} textAnchor="middle" fill={C.muted}>{tickText(t)}</text></g>)}
+          {s.shade && <rect x={X(s.shade[0])} y={M.t} width={Math.max(0, X(s.shade[1]) - X(s.shade[0]))} height={plotH} fill={C.border} fillOpacity={0.45} />}
+          {(s.xTicks ?? ticks(x0, x1, 6).map((t) => ({ at: t, label: tickText(t) }))).map((t) => <g key={"x" + t.at}><line x1={X(t.at)} x2={X(t.at)} y1={M.t} y2={M.t + plotH} stroke={C.border} /><text x={X(t.at)} y={M.t + plotH + 14} textAnchor="middle" fill={C.muted}>{t.label}</text></g>)}
+          {(s.vRefs ?? []).map((r) => <line key={"v" + r} x1={X(r)} x2={X(r)} y1={M.t} y2={M.t + plotH} stroke={C.muted} strokeDasharray="4 3" />)}
           {ticks(y0, y1).map((t) => <g key={"y" + t}><line x1={M.l} x2={M.l + plotW} y1={Y(t)} y2={Y(t)} stroke={C.border} /><text x={M.l - 6} y={Y(t) + 4} textAnchor="end" fill={C.muted}>{tickText(t)}</text></g>)}
           {s.series.map((x, i) => {
             const gi = groups.indexOf(x.group ?? x.name);
             if (hidden.has(gi)) return null;
             const d = x.x.map((v, k) => `${k ? "L" : "M"}${X(v).toFixed(1)},${Y(x.y[k]).toFixed(1)}`).join("");
-            return <path key={i} d={d} fill="none" stroke={groupColor(gi)} strokeWidth={hover === i ? 3 : 1.4} strokeOpacity={hover === null || hover === i ? 0.9 : 0.25}
-              onMouseMove={(e) => { setHover(i); const r = ref.current!.getBoundingClientRect(); setTip({ x: e.clientX - r.left, y: e.clientY - r.top, w, body: <><strong>{x.name}</strong>{x.group && <div className="muted">{x.group}</div>}</> }); }}
+            const bw = x.width ?? 1.4;
+            return <path key={i} d={d} fill="none" stroke={groupColor(gi)} strokeWidth={hover === i ? bw + 1.6 : bw} strokeOpacity={hover === null || hover === i ? (x.width ? 1 : 0.9) : 0.25}
+              onMouseMove={(e) => {
+                setHover(i); const r = ref.current!.getBoundingClientRect();
+                const xv = x0 + ((e.clientX - r.left - M.l) / (plotW || 1)) * (x1 - x0);
+                let k = 0; x.x.forEach((v, j) => { if (Math.abs(v - xv) < Math.abs(x.x[k] - xv)) k = j; });
+                const near = s.xTicks?.find((t) => Math.abs(t.at - x.x[k]) < 0.06);
+                setTip({ x: e.clientX - r.left, y: e.clientY - r.top, w, body: <><strong>{x.name}</strong>{x.group && x.group !== x.name && <div className="muted">{x.group}</div>}
+                  {s.valueSuffix !== undefined && <div>{fmt(x.y[k])}{s.valueSuffix}{near ? ` at ${near.label}` : ""}</div>}</> });
+              }}
               onMouseLeave={() => { setHover(null); setTip(null); }} style={{ cursor: "pointer" }} />;
           })}
           {(s.refLines ?? []).map((r) => <line key={"r" + r} x1={M.l} x2={M.l + plotW} y1={Y(r)} y2={Y(r)} stroke={C.muted} />)}
