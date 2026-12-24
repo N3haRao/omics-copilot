@@ -202,7 +202,7 @@ def test_single_cell_figures(env):  # noqa: F811
 
 
 # ---- the code bank's own test outputs, when they are there (run its module tests to make them) -------------------
-CB = Path(__file__).resolve().parents[2] / "codebank"
+CB = settings.codebank_dir
 
 
 @pytest.mark.parametrize("module", ["splicing", "suppa", "isoforms", "majiq", "compare"])
