@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
-from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, msi, plots, rare, report, results, secrets_store, server_files, singlecell, uploads
+from . import code_bundle, codebank, comparisons, copilot, extras, fastq, figspecs, geo, igv, msi, plots, rare, report, results, secrets_store, server_files, singlecell, uploads, wgbs
 from .config import settings
 from .jobs import jobs
 from .chat import model as chat_model
@@ -41,6 +41,8 @@ async def lifespan(app: FastAPI):
     msi.msi_jobs.recover()
     (rare.root() / "jobs").mkdir(parents=True, exist_ok=True)
     rare.rare_jobs.recover()
+    (wgbs.root() / "jobs").mkdir(parents=True, exist_ok=True)
+    wgbs.wgbs_jobs.recover()
     yield
 
 
@@ -975,6 +977,7 @@ def data_types() -> list[dict]:
     sc = singlecell.status()
     ms = msi.status()
     rs = rare.status()
+    ws = wgbs.status()
     return [
         {"id": "bulk", "title": "Bulk RNA-seq", "status": "ready", "path": "/bulk",
          "description": "Counts tables, GEO datasets or raw FASTQ files: QC, PCA, DESeq2, pathways, splicing and isoforms, comparisons of studies.",
@@ -988,6 +991,9 @@ def data_types() -> list[dict]:
         {"id": "rare", "title": "Rare disease (RNA)", "status": "ready" if rs["available"] else "not_installed", "path": "/rare",
          "description": "One patient's RNA against a reference cohort: genes expressed abnormally, abnormal splicing, one-copy expression, ranked candidate genes with nearby variants.",
          "why": rs["why"], "runs": len(rare.rare_jobs.all())},
+        {"id": "wgbs", "title": "DNA methylation (WGBS)", "status": "ready" if ws["available"] else "not_installed", "path": "/wgbs",
+         "description": "Whole-genome bisulfite sequencing, from reads or methylation calls: mCG and mCA levels, line plots across genes, sample PCA and differentially methylated regions.",
+         "why": ws["why"], "runs": len(wgbs.wgbs_jobs.all())},
         {"id": "cutrun", "title": "CUT&RUN / CUT&Tag", "status": "coming", "path": None,
          "description": "Chromatin profiling: alignment, peaks, differential binding. Comes with its own code bank."},
         {"id": "atac", "title": "ATAC-seq", "status": "coming", "path": None,
@@ -1392,6 +1398,11 @@ def rare_assist(body: MsiAssist) -> dict:
 
 @app.post("/api/rare/check")
 def rare_check(spec: dict) -> dict:
+    """Checked against the folder the server resolves from the picked token (the browser sends the token, not the path)."""
+    try:
+        spec = _rare_folder_ok(spec)
+    except (rare.RareError, server_files.PickError):
+        pass
     return rare.check(spec)
 
 
@@ -1470,6 +1481,134 @@ def rare_chat(jid: str, body: MsiQuestion) -> dict:
 def rare_chat_reset(jid: str) -> dict:
     _rr(rare.rare_jobs.load, jid)
     return rare.reset_chat(jid)
+
+
+# ---- DNA methylation (WGBS) ---------------------------------------------------------------------------
+def _wr(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except wgbs.WgbsError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except server_files.PickError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except KeyError:
+        _not_found("WGBS analysis")
+
+
+@app.get("/api/wgbs/status")
+def wgbs_status() -> dict:
+    return wgbs.status()
+
+
+@app.post("/api/wgbs/inspect")
+def wgbs_inspect(body: MsiFolder) -> dict:
+    """A folder on the server: its FASTQ pairs or methylation-call files, genome FASTA, GTF and sample sheet."""
+    def run():
+        path = server_files.resolve(body.server)
+        return {"folder": str(path), "folder_label": body.server, **wgbs.inspect_folder(path)}
+    return _wr(run)
+
+
+@app.post("/api/wgbs/example")
+def wgbs_example() -> dict:
+    return _wr(wgbs.example_spec)
+
+
+@app.post("/api/wgbs/assist")
+def wgbs_assist(body: MsiAssist) -> dict:
+    return wgbs.assist(body.spec, body.messages, copilot.llm_for(body.model))
+
+
+@app.post("/api/wgbs/check")
+def wgbs_check(spec: dict) -> dict:
+    """Checked against the folder the server resolves from the picked token (the browser sends the token, not the path)."""
+    try:
+        spec = _wgbs_folder_ok(spec)
+    except (wgbs.WgbsError, server_files.PickError):
+        pass
+    return wgbs.check(spec)
+
+
+def _wgbs_folder_ok(spec: dict) -> dict:
+    """The folder must be the example or one the server allows (resolved again here, never trusted from the browser)."""
+    if spec.get("folder") == str(wgbs.example_dir()):
+        return spec
+    token = spec.get("server")
+    if not token:
+        raise wgbs.WgbsError("Choose the folder with your files first.")
+    spec = dict(spec)
+    spec["folder"] = str(server_files.resolve(token))
+    return spec
+
+
+@app.post("/api/wgbs/jobs")
+def wgbs_start(spec: dict) -> dict:
+    return _wr(lambda: wgbs.wgbs_jobs.start(_wgbs_folder_ok(spec)))
+
+
+@app.get("/api/wgbs/jobs")
+def wgbs_list() -> list[dict]:
+    return [{k: j.get(k) for k in ("id", "title", "status", "created", "finished", "n_samples", "groups", "input_kind")} for j in wgbs.wgbs_jobs.all()]
+
+
+@app.get("/api/wgbs/jobs/{jid}")
+def wgbs_get(jid: str) -> dict:
+    return _wr(wgbs.overview, jid)
+
+
+@app.post("/api/wgbs/jobs/{jid}/cancel")
+def wgbs_cancel(jid: str) -> dict:
+    return _wr(wgbs.wgbs_jobs.cancel, jid)
+
+
+@app.get("/api/wgbs/jobs/{jid}/qc")
+def wgbs_qc(jid: str) -> dict:
+    return _wr(wgbs.qc_table, jid)
+
+
+@app.get("/api/wgbs/jobs/{jid}/dmrs")
+def wgbs_dmrs(jid: str) -> dict:
+    return _wr(wgbs.dmrs, jid)
+
+
+@app.get("/api/wgbs/jobs/{jid}/genes")
+def wgbs_genes(jid: str, q: str = "") -> dict:
+    return _wr(wgbs.genes, jid, q.strip()[:40])
+
+
+@app.get("/api/wgbs/jobs/{jid}/chart/{name}")
+def wgbs_chart(jid: str, name: str, context: str = "CG", request: Request = None):
+    return _plot_json(request, {"spec": _wr(wgbs.chart, jid, name, context)})
+
+
+@app.get("/api/wgbs/jobs/{jid}/files/{rel:path}")
+def wgbs_file(jid: str, rel: str, download: bool = False):
+    p = _wr(wgbs.safe_file, jid, rel)
+    return FileResponse(p, filename=p.name if download else None, content_disposition_type="attachment" if download else "inline")
+
+
+@app.get("/api/wgbs/jobs/{jid}/download")
+def wgbs_download(jid: str):
+    p = _wr(wgbs.bundle, jid)
+    return FileResponse(p, filename=p.name, media_type="application/zip")
+
+
+@app.get("/api/wgbs/jobs/{jid}/chat")
+def wgbs_chat_get(jid: str) -> dict:
+    _wr(wgbs.wgbs_jobs.load, jid)
+    return {"transcript": wgbs.transcript(jid)}
+
+
+@app.post("/api/wgbs/jobs/{jid}/chat")
+def wgbs_chat(jid: str, body: MsiQuestion) -> dict:
+    _wr(wgbs.wgbs_jobs.load, jid)
+    return wgbs.chat(jid, body.question.strip(), copilot.llm_for(body.model))
+
+
+@app.delete("/api/wgbs/jobs/{jid}/chat")
+def wgbs_chat_reset(jid: str) -> dict:
+    _wr(wgbs.wgbs_jobs.load, jid)
+    return wgbs.reset_chat(jid)
 
 
 # ---- Frontend (built React app) ---------------------------------------------------------------
