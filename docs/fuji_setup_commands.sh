@@ -51,7 +51,7 @@ export COPILOT_HOME=$HOME/rnaseq-copilot        # or a bigger disk, e.g. /data/u
 echo "export COPILOT_HOME=$COPILOT_HOME" >> ~/.bashrc
 echo 'export COPILOT_RESTART_CMD="$COPILOT_HOME/copilot/containers/ada/restart_site.sh"' >> ~/.bashrc
 mkdir -p $COPILOT_HOME && cd $COPILOT_HOME
-git clone --recurse-submodules -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
+git clone -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
 cd bulk-rnaseq-copilot
 # Build the images (1-2 hours; ~25 GB of temporary space under containers/build). fuji's Singularity (3.7)
 # is too old to build them, so a current Apptainer runs inside Docker (you need to be able to run docker):
