@@ -7,10 +7,25 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def find_codebank() -> Path:
+    """The RNA-seq code bank, first found of:
+    $CODEBANK_DIR; $COPILOT_HOME/codebank-live (the approved release on a server, docs/RELEASES.md);
+    $COPILOT_HOME/codebank (the code bank's clone, before any release is approved); $COPILOT_HOME/rnaseq-codebank;
+    a clone next to this site (../rnaseq-codebank, e.g. on a laptop). Nothing found: $COPILOT_HOME/codebank, which
+    the site reports as missing."""
+    if os.environ.get("CODEBANK_DIR"):
+        return Path(os.environ["CODEBANK_DIR"]).expanduser().resolve()
+    home = Path(os.environ.get("COPILOT_HOME") or Path.home() / "rnaseq-copilot").expanduser()
+    for c in (home / "codebank-live", home / "codebank", home / "rnaseq-codebank", REPO_ROOT.parent / "rnaseq-codebank"):
+        if (c / "manifest" / "tools.yaml").is_file():
+            return c.resolve()
+    return (home / "codebank").resolve()
+
+
 class Settings:
     def __init__(self) -> None:
-        # The R code bank (git submodule, pinned to a tagged commit)
-        self.codebank_dir = Path(os.environ.get("CODEBANK_DIR", REPO_ROOT / "codebank")).resolve()
+        # The RNA-seq code bank (github.com/N3haRao/rnaseq-codebank): a folder of its own, like the other code banks
+        self.codebank_dir = find_codebank()
         # Uploads and analysis runs live here (not in git)
         self.data_dir = Path(os.environ.get("OMICS_DATA_DIR", REPO_ROOT / "data")).resolve()
         self.rscript = os.environ.get("RSCRIPT") or shutil.which("Rscript") or "Rscript"
