@@ -329,10 +329,13 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
 
 # ---- Checks ---------------------------------------------------------------------------------------------------
 def _within(folder: Path, rel: str) -> Path | None:
+    """A file named relative to the chosen folder, which must stay inside it ('..' is refused). The file itself may be a
+    link to data elsewhere on the server (e.g. a genome or GEO downloads linked into the folder): it is used as named."""
     if not rel:
         return None
-    p = (folder / rel).resolve()
-    return p if (folder.resolve() in p.parents or p == folder.resolve()) and p.is_file() else None
+    base = Path(os.path.abspath(folder))
+    p = Path(os.path.abspath(base / rel))
+    return p if base in p.parents and p.is_file() else None
 
 
 def _header_samples(p: Path | None) -> list[str]:
