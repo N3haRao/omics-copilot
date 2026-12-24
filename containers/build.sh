@@ -40,22 +40,30 @@ else
 fi
 
 if [ "$WHAT" = all ] || [ "$WHAT" = app ]; then
-  [ -f codebank/manifest/tools.yaml ] || { echo "The codebank submodule is empty: git submodule update --init" >&2; exit 1; }
+  # The RNA-seq code bank copied into the image (only a fallback: on a server the site uses $COPILOT_HOME/codebank-live).
+  # From CODEBANK_SRC (default: $COPILOT_HOME/codebank if it is there, else GitHub) at CODEBANK_REF (default: its newest tag).
+  CB_SRC=${CODEBANK_SRC:-}
+  if [ -z "$CB_SRC" ]; then
+    if [ -d "${COPILOT_HOME:-$HOME/rnaseq-copilot}/codebank/.git" ]; then CB_SRC=${COPILOT_HOME:-$HOME/rnaseq-copilot}/codebank
+    else CB_SRC=https://github.com/N3haRao/rnaseq-codebank.git; fi
+  fi
   CTX=$(mktemp -d "$OUT/context.XXXX")
   trap 'rm -rf "$CTX"' EXIT
   echo "Preparing the build folder in $CTX ..."
   # the site's tracked files only (no data/, .venv, node_modules)
   git archive HEAD backend frontend containers ops | tar -x -C "$CTX"
-  # the code bank as a real git clone at the pinned commit, so runs record their exact commit
-  COMMIT=$(git -C codebank rev-parse HEAD)
-  git -c advice.detachedHead=false clone --quiet --no-local codebank "$CTX/codebank"
-  git -C "$CTX/codebank" -c advice.detachedHead=false checkout --quiet "$COMMIT"
-  git -C "$CTX/codebank" remote set-url origin "$(git -C codebank remote get-url origin)"
+  # the code bank as a real git clone at one commit, so runs record their exact commit
+  git -c advice.detachedHead=false clone --quiet --no-local "$CB_SRC" "$CTX/codebank"
+  REF=${CODEBANK_REF:-$(git -C "$CTX/codebank" describe --tags --abbrev=0 2>/dev/null || echo HEAD)}
+  git -C "$CTX/codebank" -c advice.detachedHead=false checkout --quiet "$REF"
+  COMMIT=$(git -C "$CTX/codebank" rev-parse HEAD)
+  [ -f "$CTX/codebank/manifest/tools.yaml" ] || { echo "No code bank at $CB_SRC ($REF)" >&2; exit 1; }
+  git -C "$CTX/codebank" remote set-url origin https://github.com/N3haRao/rnaseq-codebank.git
   echo "$(git describe --always --dirty) ($(git rev-parse --abbrev-ref HEAD))" > "$CTX/VERSION"
   if ! git diff --quiet HEAD -- backend frontend containers ops; then
     echo "NOTE: you have uncommitted changes in backend/frontend/containers; the image uses the last commit." >&2
   fi
-  echo "Building rnaseq-copilot.sif (code bank $COMMIT) ..."
+  echo "Building rnaseq-copilot.sif (code bank $REF, $COMMIT, from $CB_SRC) ..."
   build_sif "$CTX" containers/rnaseq-copilot.def rnaseq-copilot.sif
 fi
 
