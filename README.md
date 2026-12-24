@@ -11,9 +11,10 @@ code, version and settings that produced it.
 | **Single-cell RNA-seq** | Available | 10x / Seurat / SCE → QC, doublets, Harmony integration, clusters, SingleR cell types, composition, pseudobulk DESeq2 per cell type |
 | **Rare disease (RNA)** | Available | One patient's RNA against a reference cohort → expression outliers (OUTRIDER), splicing outliers (FRASER 2), one-copy expression, ranked candidate genes with nearby rare variants, QC and identity ([rnaseq-codebank](https://github.com/N3haRao/rnaseq-codebank) `rare/` module) |
 | **Spatial lipidomics (MALDI-MSI)** | Available | imzML tissue images → sections, peaks, lipid names, tissue territories and (mouse brain) Allen atlas regions, group comparison with sections as replicates, ion images, publication figures ([msi-codebank](https://github.com/N3haRao/msi-codebank)) |
+| **DNA methylation (WGBS)** | Available | Bisulfite reads (Bismark) or existing methylation calls → mCG / mCA / mCT / mCC per sample, line plots across genes, sample PCA, differentially methylated regions (DSS) with genes, gene-body mCA per gene, conversion and coverage QC ([wgbs-codebank](https://github.com/N3haRao/wgbs-codebank)) |
 | **CUT&RUN / CUT&Tag** | Planned | Peaks, differential binding, annotation (its own code bank) |
 | **ATAC-seq** | Planned | Accessibility peaks, differential accessibility, motifs (its own code bank) |
-| More (ChIP-seq, methylation, proteomics, ...) | Ideas | Added the same way: a code bank plus a workspace on the site |
+| More (ChIP-seq, proteomics, ...) | Ideas | Added the same way: a code bank plus a workspace on the site |
 
 The start page asks what kind of data you have and opens that data type's workspace, with its own setup chat.
 Trial use with public data only.
@@ -87,7 +88,7 @@ Settings: `EXECUTOR_LLM` (`ollama` or `none`), `OLLAMA_MODEL` (default `qwen3:8b
 
 ## Kinds of data on the site
 
-The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), **Spatial lipidomics** (`/msi`), **Rare disease** (`/rare`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses and comparisons.
+The start page (`/`) asks what kind of data you have and opens its workspace: **Bulk RNA-seq** (`/bulk`), **Single-cell RNA-seq** (`/sc`), **Spatial lipidomics** (`/msi`), **Rare disease** (`/rare`), **DNA methylation** (`/wgbs`), and cards for what comes next (CUT&RUN / CUT&Tag, ATAC-seq), each of which will have its own code bank. `GET /api/data-types` lists them with their status: a kind whose software is not installed on the server says so and how to install it. Earlier links (`/runs/<id>`, `/datasets/<id>`, `/fastq`, `/compare`) still work; "My analyses" lists bulk and single-cell analyses and comparisons.
 
 ## Bulk RNA-seq (`/bulk`)
 
@@ -235,6 +236,32 @@ with OUTRIDER and FRASER. The site writes a sample sheet and a config, runs `rar
    others share the signal; interactive expression, splicing and allele plots with Explain buttons), Sample quality
    (flags, PCA, sex check, every sample), Report & methods, Downloads. The chat answers from the results (and about
    progress while it runs) and always treats a candidate as a lead to confirm, not a diagnosis.
+
+## DNA methylation (`/wgbs`)
+
+Runs the [WGBS code bank](https://github.com/N3haRao/wgbs-codebank), a separate repository: clone it to
+`$COPILOT_HOME/wgbs-codebank` (or set `WGBS_CODEBANK`) and run its `install/install_wgbs.sh` once per server, which makes
+`$COPILOT_HOME/envs/wgbs` (or set `WGBS_RSCRIPT` to its `Rscript`) with Bismark, bowtie2, samtools, Trim Galore, DSS and
+bsseq. The site writes a sample sheet and a config, runs `scripts/run_wgbs.R` with that environment's tools first on the
+`PATH`, and reads the run folder. Shared genomes go in `$COPILOT_HOME/references/wgbs/<name>/` (a `.fa` and a `.gtf`
+each; or set `WGBS_GENOMES`); each genome's Bismark index is built once, in `$COPILOT_HOME/cache/wgbs/`.
+
+1. **Your data:** a folder on the server with either the reads (FASTQ, paired by `_R1`/`_R2` or `_1`/`_2`) or one
+   methylation call file per sample (Bismark cytosine reports or `.cov`, allc files as on GEO), and optionally the genome
+   (FASTA), a GTF and a sample sheet. Files can be links to data elsewhere on the server. The page recognises each file
+   from its contents, pairs the reads and shortens long GEO file names into sample IDs. **Try the example**: simulated
+   bisulfite reads of 3 + 3 samples with planted regions and gene-body mCA (made with the code bank's
+   `scripts/make_synthetic.R`; about 2 minutes, through Bismark).
+2. **Tell PoleStarAI about the samples** in the chat: which samples are in which group, the reference group, the genome,
+   and options (only some chromosomes; non-directional libraries; keep duplicates for RRBS). The setup assistant
+   (`/api/wgbs/assist`) uses only sample IDs, groups and genomes that exist.
+3. **Check and start:** sample names and groups are editable; checks cover the input kind, files, genome, GTF, groups
+   and whether there are enough samples to compare.
+4. **Results** (`/wgbs/<id>`): progress per step (reads steps marked "not needed" for calls), then tabs: Overview (in
+   short, levels per group, strongest regions and genes), Methylation levels (per sample and context, trinucleotides,
+   PCA, correlation), Line plots across genes (mCG / mCA / mCT / mCC, samples and group means, every gene's levels),
+   Regions & genes (DMR map and table with genes, region plots CpG by CpG, gene-body mCA volcano and table), Quality
+   (conversion, coverage, alignment, label check), Report & methods, Downloads (without BAMs and cytosine reports).
 
 ## Spatial lipidomics (`/msi`)
 
