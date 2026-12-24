@@ -6,8 +6,8 @@
 #
 # Makes, in $COPILOT_HOME (default ~/rnaseq-copilot):
 #   copilot/    the live site: a git clone of this repository (SITE_SRC, default: the repository this script is in)
-#   codebank/   the bioinformaticians' code bank: a git clone (CODEBANK_SRC, default: this repository's codebank/
-#               submodule's origin); bioinformaticians commit there and release with scripts/release.sh
+#   codebank/   the bioinformaticians' RNA-seq code bank: a git clone (CODEBANK_SRC, default
+#               github.com/N3haRao/rnaseq-codebank); bioinformaticians commit there and release with scripts/release.sh
 #   data/ models/   (private data folder, chmod 700)
 # and, if the code bank has a release tag, integrates and approves the newest one so codebank-live exists.
 # The images (rnaseq-copilot.sif, ollama.sif) are copied in separately (containers/build.sh).
@@ -37,7 +37,7 @@ git -C copilot config user.name >/dev/null || git -C copilot config user.name "$
 git -C copilot config user.email >/dev/null || git -C copilot config user.email "${USER:-copilot}@localhost"
 
 if [ ! -d codebank/.git ]; then
-  SRC=${CODEBANK_SRC:-$(git -C "$HERE/codebank" remote get-url origin 2>/dev/null || echo "")}
+  SRC=${CODEBANK_SRC:-https://github.com/N3haRao/rnaseq-codebank.git}
   [ -n "$SRC" ] || { echo "Set CODEBANK_SRC to the code bank's git URL or folder." >&2; exit 1; }
   echo "== codebank/ <- $SRC"
   git clone --quiet "$SRC" codebank
@@ -61,7 +61,7 @@ elif [ -n "$TAG" ]; then
   fi
 else
   echo "NOTE: the code bank has no release tag yet. A bioinformatician runs  scripts/release.sh <version>  in"
-  echo "      $COPILOT_HOME/codebank; until then the site uses its own codebank/ folder."
+  echo "      $COPILOT_HOME/codebank; until then the site uses that clone as it is."
 fi
 cat <<MSG
 
