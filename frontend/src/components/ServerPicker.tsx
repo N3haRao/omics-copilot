@@ -16,8 +16,8 @@ export function pickLabel(token: string): string {
   return `${root}: ${rest.join(":") || "/"}`;
 }
 
-export default function ServerPicker({ mode, accept, onPick, onClose }: {
-  mode: PickMode; accept: string[]; onPick: (tokens: string[]) => void; onClose: () => void;
+export default function ServerPicker({ mode, accept, onPick, onClose, help }: {
+  mode: PickMode; accept: string[]; onPick: (tokens: string[]) => void; onClose: () => void; help?: string;
 }) {
   const [where, setWhere] = useState<{ root?: string; path: string }>({ path: "" });
   const [list, setList] = useState<ServerListing | null>(null);
@@ -38,7 +38,7 @@ export default function ServerPicker({ mode, accept, onPick, onClose }: {
   const token = (path: string) => `${list?.root}:${path}`;
   const toggle = (t: string) => setChosen((cur) =>
     mode === "files" ? (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]) : (cur[0] === t ? [] : [t]));
-  const folderHelp = mode === "folder" ? "Choose the folder that holds one folder per sample (e.g. the FASTQ job's results/salmon)."
+  const folderHelp = help ? help : mode === "folder" ? "Choose the folder that holds one folder per sample (e.g. the FASTQ job's results/salmon)."
     : mode === "files" ? "Tick files, or use a whole folder: the files in it (up to two levels down) that fit this input are used."
     : "Choose one file.";
 
