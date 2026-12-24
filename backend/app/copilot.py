@@ -78,6 +78,12 @@ What the site has:
   the rare variants nearby (from a VCF). Files in a folder on the server; say in the chat who is the patient, the family
   and the suspected genes. An outlier is evidence to review, not a diagnosis. There is an example (three patients against
   a 119-sample fibroblast cohort).
+- DNA methylation (/wgbs): whole-genome bisulfite sequencing, from reads (FASTQ, aligned with Bismark) or existing
+  methylation calls (Bismark cytosine reports or .cov, allc files from GEO). Say in the chat which samples are in which
+  group. Results: methylation levels per sample in each context (mCG, mCA, mCT, mCC), line plots of mCG and mCA across
+  genes (upstream, gene body, downstream), a PCA of the samples, differentially methylated regions between two groups
+  (DSS) with the genes near them, genes whose gene-body mCA differs, quality checks (bisulfite conversion, coverage), a
+  report and methods. There is an example (simulated reads with known answers).
 - Comparing studies: there is no separate page in the menu; ask in this chat, e.g. "compare my airway study with the
   GEO one" or "do my two latest studies agree?", and a button starts the comparison. Earlier comparisons are listed
   under My analyses. To compare with a published table, the comparison page (/compare) takes an upload.
@@ -95,7 +101,7 @@ GUIDE_SCHEMA_BASE = {
     "required": ["answer", "actions"],
 }
 
-PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/msi": "Spatial lipidomics", "/rare": "Rare disease (RNA)",
+PAGES = {"/": "Home", "/bulk": "Bulk RNA-seq", "/sc": "Single-cell RNA-seq", "/msi": "Spatial lipidomics", "/rare": "Rare disease (RNA)", "/wgbs": "DNA methylation (WGBS)",
          "/runs": "My analyses", "/compare": "Compare with a published table", "/fastq": "Start from FASTQ files",
          "/settings": "Settings"}
 
@@ -121,6 +127,9 @@ def allowed_actions() -> dict[str, str]:
     from . import rare
     for j in rare.rare_jobs.all()[:6]:
         out[f"open:/rare/{j['id']}"] = f"open the rare-disease analysis {j.get('title')} ({j.get('status')})"
+    from . import wgbs
+    for j in wgbs.wgbs_jobs.all()[:6]:
+        out[f"open:/wgbs/{j['id']}"] = f"open the DNA methylation analysis {j.get('title')} ({j.get('status')})"
     return out
 
 
