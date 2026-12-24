@@ -21,10 +21,6 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-if [ ! -f codebank/manifest/tools.yaml ]; then
-  echo "The codebank folder is empty. Run: git submodule update --init" >&2
-  exit 1
-fi
 
 # Frontend: build on first start and whenever its source is newer than the build
 if [ ! -f frontend/dist/index.html ] || [ -n "$(find frontend/src frontend/index.html frontend/package.json -newer frontend/dist/index.html 2>/dev/null | head -1)" ]; then
@@ -38,6 +34,15 @@ if [ ! -x backend/.venv/bin/python ] || ! backend/.venv/bin/python -c 'import sy
   "$PY" -m venv backend/.venv
 fi
 backend/.venv/bin/pip install -q --disable-pip-version-check -r backend/requirements.txt
+
+# The RNA-seq code bank: its own clone, like the other code banks (see backend/app/config.py for where it is looked for)
+CB=$(cd backend && .venv/bin/python -c 'from app.config import settings; print(settings.codebank_dir)')
+if [ ! -f "$CB/manifest/tools.yaml" ]; then
+  echo "No RNA-seq code bank found. Clone it next to this folder (or set CODEBANK_DIR in .env):" >&2
+  echo "  git clone https://github.com/N3haRao/rnaseq-codebank.git $(cd .. && pwd)/rnaseq-codebank" >&2
+  exit 1
+fi
+echo "Code bank: $CB"
 
 # Chromium for PDF export of the report (once, about 150 MB)
 if [ -z "${CHROMIUM_PATH:-}" ] && [ ! -f backend/.venv/.chromium-installed ]; then
