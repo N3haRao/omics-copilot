@@ -24,11 +24,11 @@ if [ -n "${COPILOT_HOME:-}" ]; then
     if [ -f "$COPILOT_HOME/codebank-live/manifest/tools.yaml" ]; then
       # resolved once: a release approved while the site runs takes effect at the next restart, never mid-run
       CODEBANK_DIR=$(readlink -f "$COPILOT_HOME/codebank-live")
-    elif [ -f "$SITE_DIR/codebank/manifest/tools.yaml" ]; then
-      CODEBANK_DIR=$SITE_DIR/codebank
-      echo "NOTE: no $COPILOT_HOME/codebank-live yet (no release approved); using the site's codebank/ folder." >&2
+    elif [ -f "$COPILOT_HOME/codebank/manifest/tools.yaml" ]; then
+      CODEBANK_DIR=$COPILOT_HOME/codebank
+      echo "NOTE: no $COPILOT_HOME/codebank-live yet (no release approved); using the code bank clone $COPILOT_HOME/codebank." >&2
     else
-      echo "NOTE: no code bank in $COPILOT_HOME/codebank-live or $SITE_DIR/codebank; using the image's copy." >&2
+      echo "NOTE: no code bank in $COPILOT_HOME/codebank-live or $COPILOT_HOME/codebank; using the image's copy." >&2
     fi
     CODE_SOURCE="$CODE_SOURCE, code bank from $CODEBANK_DIR"
   else
