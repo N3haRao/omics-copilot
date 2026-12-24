@@ -15,6 +15,8 @@ import Msi from "./pages/Msi";
 import MsiRun from "./pages/MsiRun";
 import Rare from "./pages/Rare";
 import RareRun from "./pages/RareRun";
+import Wgbs from "./pages/Wgbs";
+import WgbsRun from "./pages/WgbsRun";
 import { CopilotProvider } from "./components/Copilot";
 
 export default function App() {
@@ -28,6 +30,7 @@ export default function App() {
           <NavLink to="/sc">Single-cell</NavLink>
           <NavLink to="/msi">Spatial lipidomics</NavLink>
           <NavLink to="/rare">Rare disease</NavLink>
+          <NavLink to="/wgbs">Methylation</NavLink>
           <NavLink to="/runs">My analyses</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
@@ -42,6 +45,8 @@ export default function App() {
           <Route path="/msi/:jobId" element={<MsiRun />} />
           <Route path="/rare" element={<Rare />} />
           <Route path="/rare/:jobId" element={<RareRun />} />
+          <Route path="/wgbs" element={<Wgbs />} />
+          <Route path="/wgbs/:jobId" element={<WgbsRun />} />
           <Route path="/datasets/:uploadId" element={<Dataset />} />
           <Route path="/fastq" element={<Fastq />} />
           <Route path="/fastq/:jobId" element={<Fastq />} />
