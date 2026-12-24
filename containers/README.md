@@ -18,14 +18,14 @@ Package versions are pinned in `env-r.yml`, `env-tools.yml` and `env-app.yml`, a
 You need Apptainer 1.2 or newer (or Docker, with `BUILD_WITH=docker`), git, about 25 GB of free disk, and internet access (Docker Hub, conda-forge, bioconda, Bioconductor, Zenodo for MSigDB, GEO for one example dataset). Build on Ada if Apptainer there allows building (`--fakeroot`), or on any Linux machine where you are root, then copy the `.sif` files.
 
 ```bash
-git clone --recurse-submodules -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
+git clone -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
 cd bulk-rnaseq-copilot
 containers/build.sh                          # both images -> containers/build/
 BUILD_OPTS="--fakeroot" containers/build.sh  # where you are not root (if the cluster allows it)
 BUILD_WITH=docker containers/build.sh        # inside Docker, with a current Apptainer (e.g. fuji: Singularity 3.7 cannot build)
 ```
 
-`build.sh` builds from the last **commit** (uncommitted changes are left out) and copies the code bank as a git clone at the pinned commit. Every run then records that commit, and the code .zip contains it. At the end of the build Apptainer runs the image's own `%test` section: R packages, tools, Python packages, frontend and code-bank commit. To run the full test suites inside the finished image (about 10 minutes):
+`build.sh` builds from the last **commit** (uncommitted changes are left out) and copies the RNA-seq code bank into the image as a git clone at its newest tag (from `$COPILOT_HOME/codebank` if it is there, else GitHub; `CODEBANK_SRC` / `CODEBANK_REF` choose another). On the server this copy is only a fallback: the site runs `$COPILOT_HOME/codebank-live`. Every run then records that commit, and the code .zip contains it. At the end of the build Apptainer runs the image's own `%test` section: R packages, tools, Python packages, frontend and code-bank commit. To run the full test suites inside the finished image (about 10 minutes):
 
 ```bash
 apptainer run --app tests containers/build/rnaseq-copilot.sif
