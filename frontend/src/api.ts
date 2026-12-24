@@ -673,6 +673,24 @@ export const api = {
     ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/rare/jobs/${id}/chat`, json({ question, model })),
     resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/rare/jobs/${id}/chat`, { method: "DELETE" }),
   },
+  wgbs: {
+    status: () => request<WgbsStatus>("/api/wgbs/status"),
+    inspect: (server: string) => request<WgbsFolder>("/api/wgbs/inspect", json({ server })),
+    example: () => request<WgbsFolder & WgbsSetup & { description: string }>("/api/wgbs/example", { method: "POST" }),
+    assist: (spec: WgbsSpec, messages: ScMessage[], model: ChatModelId) =>
+      request<{ answer: string; setup: WgbsSetup; changes: string[] }>("/api/wgbs/assist", json({ spec, messages, model })),
+    check: (spec: WgbsSpec) => request<{ ok: boolean; lines: { status: string; text: string }[] }>("/api/wgbs/check", json(spec)),
+    start: (spec: WgbsSpec) => request<WgbsJob>("/api/wgbs/jobs", json(spec)),
+    jobs: () => request<WgbsJob[]>("/api/wgbs/jobs"),
+    job: (id: string) => request<WgbsOverview>(`/api/wgbs/jobs/${id}`),
+    cancel: (id: string) => request<WgbsJob>(`/api/wgbs/jobs/${id}/cancel`, { method: "POST" }),
+    qc: (id: string) => request<{ rows: Record<string, string | number | boolean | null>[] }>(`/api/wgbs/jobs/${id}/qc`),
+    dmrs: (id: string) => request<{ rows: Record<string, string | number | null>[]; total: number }>(`/api/wgbs/jobs/${id}/dmrs`),
+    genes: (id: string, q = "") => request<{ rows: Record<string, string | number | boolean | null>[]; total: number; tested: boolean }>(`/api/wgbs/jobs/${id}/genes?q=${encodeURIComponent(q)}`),
+    chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/wgbs/jobs/${id}/chat`),
+    ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/wgbs/jobs/${id}/chat`, json({ question, model })),
+    resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/wgbs/jobs/${id}/chat`, { method: "DELETE" }),
+  },
   copilot: {
     status: () => request<CopilotStatus>("/api/copilot/status"),
     guide: (message: string, page: string, history: { role: string; text: string }[], model: ChatModelId) =>
@@ -807,3 +825,22 @@ export interface RareOverview { job: RareJob; progress: { name: string; text: st
   headline?: string[]; qc?: Record<string, string[] | Record<string, unknown>>; summaries?: Record<string, Record<string, unknown>>;
   figures?: { file: string; legend: string }[]; report?: string; methods?: string }
 export const rareFileUrl = (id: string, rel: string, download = false) => `/api/rare/jobs/${id}/files/${rel}` + (download ? "?download=true" : "");
+
+
+// ---- DNA methylation (WGBS) ------------------------------------------------------------------------------------------
+export interface WgbsGenome { name: string; fasta: string; gtf: string | null }
+export interface WgbsStatus { available: boolean; why: string | null; version: string | null; aligner: boolean; genomes: WgbsGenome[];
+  example: { ready: boolean }; steps: { name: string; text: string }[] }
+export interface WgbsFile { rel: string; name: string; size_mb: number; kind: string; format?: string }
+export interface WgbsRow { sample_id: string; group: string; fastq_1?: string; fastq_2?: string; calls?: string; format?: string }
+export interface WgbsFolder { folder: string; folder_label: string; files: WgbsFile[]; pick: Record<string, string>; rows: WgbsRow[]; input_kind: "fastq" | "calls" }
+export interface WgbsOptions { chromosomes?: string[]; non_directional?: boolean; deduplicate?: boolean; min_gene_length?: number }
+export interface WgbsSetup { rows: WgbsRow[]; control?: string; case?: string; genome?: string; options?: WgbsOptions; title?: string; description?: string }
+export interface WgbsSpec extends WgbsSetup { folder?: string; server?: string; folder_label?: string; files: WgbsFile[]; pick: Record<string, string>;
+  input_kind?: string; transcript?: ScMessage[] }
+export interface WgbsJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null; n_samples: number;
+  groups: Record<string, number>; control?: string | null; case?: string | null; input_kind: string; genome?: string | null; description?: string }
+export interface WgbsOverview { job: WgbsJob; progress: { name: string; text: string; status: string; seconds: number | null }[]; status: WgbsStatus; done: boolean;
+  run_summary?: { status: string; warnings?: string[] }; headline?: string[]; summaries?: Record<string, Record<string, unknown>>;
+  figures?: { file: string; legend: string }[]; report?: string; methods?: string; alignment?: Record<string, string | number | boolean | null>[] }
+export const wgbsFileUrl = (id: string, rel: string, download = false) => `/api/wgbs/jobs/${id}/files/${rel}` + (download ? "?download=true" : "");
