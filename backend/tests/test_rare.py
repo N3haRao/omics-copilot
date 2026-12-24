@@ -143,3 +143,15 @@ def test_example_runs_and_reads_back(finished):
     assert p1["candidates"][0]["gene"] == truth["GX"] and p1["asked_expression"]
     with pytest.raises(KeyError):
         rare.safe_file(finished["id"], "../../job.json")
+
+
+def test_check_endpoint_resolves_the_picked_folder(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    fake_folder(tmp_path / "lab" / "cohort")
+    monkeypatch.setenv("SERVER_FILE_ROOTS", f"Lab={tmp_path / 'lab'}")
+    c = TestClient(app)
+    info = c.post("/api/rare/inspect", json={"server": "lab:cohort"}).json()
+    info["rows"][0]["role"] = "proband"
+    chk = c.post("/api/rare/check", json={"server": "lab:cohort", "files": info["files"], "pick": info["pick"], "rows": info["rows"]}).json()
+    assert chk["ok"], chk
