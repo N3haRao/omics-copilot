@@ -73,8 +73,8 @@ export COPILOT_DIR=$HOME/rnaseq-copilot
 echo "export COPILOT_DIR=$COPILOT_DIR" >> ~/.bashrc
 mkdir -p $COPILOT_DIR && cd $COPILOT_DIR
 
-git clone --recurse-submodules -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
-cd bulk-rnaseq-copilot && git log --oneline -1 && git -C codebank log --oneline -1
+git clone -b main https://github.com/N3haRao/bulk-rnaseq-copilot.git
+cd bulk-rnaseq-copilot && git log --oneline -1
 # TROUBLESHOOTING
 # - GitHub asks for a password (private repository): use a personal access token as the
 #   password (github.com -> Settings -> Developer settings -> Personal access tokens), or
@@ -278,7 +278,7 @@ $COPILOT_DIR/copilot/containers/ada/restart_site.sh
 #
 # 9c. Rebuild the site image only when the SOFTWARE changes (containers/env-*.yml,
 #     backend/requirements.txt, frontend/package-lock.json; the site log warns about the last two):
-#   cd $COPILOT_DIR/bulk-rnaseq-copilot && git pull && git submodule update --init --recursive
+#   cd $COPILOT_DIR/bulk-rnaseq-copilot && git pull
 #   BUILD_OPTS="--fakeroot" containers/build.sh app && mv containers/build/rnaseq-copilot.sif $COPILOT_DIR/
 # The model image (ollama.sif) only needs rebuilding when containers/ollama.def changes.
 
