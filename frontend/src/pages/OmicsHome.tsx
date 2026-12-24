@@ -9,6 +9,7 @@ const STARTERS = [
   "I have MALDI imaging of mouse brain sections, wild type and knockout",
   "I have 10x single-cell data from 6 donors",
   "Which genes look abnormal in my patient's RNA-seq?",
+  "I have bisulfite sequencing of neurons and glia: how different is mCA?",
   "Show me an example analysis",
   "Do my two latest studies agree?",
 ];
