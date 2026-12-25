@@ -18,7 +18,7 @@ EDITABLE = ["backend/app/**", "backend/tests/**", "frontend/src/**", "docs/**", 
             "containers/README.md"]
 # Never readable or writable, even if under an allowed folder
 FORBIDDEN = ["codebank/**", "data/**", ".git/**", "**/.git/**", "**/node_modules/**", "**/.venv/**", "**/__pycache__/**",
-             "**/*.key", "**/.env", "**/secrets*", "CODEBANK_RELEASE"]
+             "**/*.key", "**/.env", "**/secrets*", "CODEBANK_RELEASE", "MSI_CODEBANK_RELEASE", "WGBS_CODEBANK_RELEASE"]
 # Readable but never writable: the release tooling, the methods guardrails, and the check that keeps the site in
 # step with the code bank (the agent must make the site pass it, not change it)
 PROTECTED = ["backend/app/release/**", "backend/app/agents/prompts/release_agent.md", "backend/app/guardrails.py",
@@ -36,9 +36,14 @@ def _match(rel: str, patterns: list[str]) -> bool:
 
 
 class Workspace:
-    def __init__(self, root: Path, codebank_dir: Path, python: str | None = None, test_timeout: int = 1800) -> None:
+    def __init__(self, root: Path, codebank_dir: Path, python: str | None = None, test_timeout: int = 1800,
+                 env_vars: dict | None = None, quick_tests: list[str] | None = None) -> None:
         self.root = root.resolve()
         self.codebank_dir = codebank_dir.resolve()
+        # what the checks are told: by default the RNA-seq code bank (CODEBANK_DIR); for another code bank its own
+        # variables (MSI_CODEBANK, WGBS_CODEBANK, ...), and the site tests of its workspace as the quick check
+        self.env_vars = env_vars if env_vars is not None else {"CODEBANK_DIR": str(self.codebank_dir)}
+        self.quick_tests = quick_tests or ["tests/test_module_contract.py", "tests/test_unit.py"]
         self.python = python or sys.executable
         self.test_timeout = test_timeout
         self.changed: set[str] = set()
@@ -148,7 +153,11 @@ class Workspace:
     # ---- checks (fixed commands only) ----
     def env(self) -> dict:
         e = dict(os.environ)
-        e["CODEBANK_DIR"] = str(self.codebank_dir)
+        # the release command's own settings are not the site's: tests that make releases of their own must not
+        # inherit which code bank is being released, or from where
+        for k in ("RELEASE_BANK", "COPILOT_CODEBANK_REPO", "RELEASE_FINAL_TESTS"):
+            e.pop(k, None)
+        e.update(self.env_vars)
         e["PYTHONDONTWRITEBYTECODE"] = "1"
         return e
 
@@ -192,7 +201,7 @@ def _frontend(ws: Workspace) -> tuple[bool, str]:
 
 CHECKS = {
     "manifest": _check_manifest,
-    "tests_quick": lambda ws: _tests(ws, ["tests/test_module_contract.py", "tests/test_unit.py"]),
+    "tests_quick": lambda ws: _tests(ws, ws.quick_tests),
     "tests_full": lambda ws: _tests(ws, []),
     "frontend": _frontend,
 }
