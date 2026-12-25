@@ -425,14 +425,15 @@ containers/           Apptainer images and the SLURM jobs for Ada (site, release
 
 **On the server (Ada):** the site runs from `$COPILOT_HOME/copilot` with the code bank in `$COPILOT_HOME/codebank-live`. A bioinformatician releases with `scripts/release.sh`; the site checks itself against the release in a staging copy, the release agent (an open-weight coding model) fixes it if needed, and the bioinformatician who released it approves. Step by step: [docs/RELEASES.md](docs/RELEASES.md).
 
-**Every code bank is its own repository**, found by folder, never a submodule of the site. Updating one never needs a
-commit to the site:
+**Every code bank is its own repository**, found by folder, never a submodule of the site, and every one reaches the
+site the same way: a release, the site's check, and an approval ([docs/RELEASES.md](docs/RELEASES.md)). Updating one
+never needs a commit to the site:
 
 | Code bank | Folder on the server (or set) | Update |
 |---|---|---|
 | RNA-seq (bulk, single-cell, rare disease) | `$COPILOT_HOME/codebank` (`CODEBANK_DIR`) | `git pull` there, then `scripts/release.sh X.Y.Z` and `ops/release approve vX.Y.Z` (the site runs the approved release, `codebank-live`) |
-| Spatial lipidomics | `$COPILOT_HOME/msi-codebank` (`MSI_CODEBANK`) | `git pull` there |
-| DNA methylation | `$COPILOT_HOME/wgbs-codebank` (`WGBS_CODEBANK`) | `git pull` there |
+| Spatial lipidomics | `$COPILOT_HOME/msi-codebank` (`MSI_CODEBANK`) | `git pull` there, then `scripts/release.sh X.Y.Z` and `ops/release approve vX.Y.Z --bank msi` (the site runs `msi-codebank-live`) |
+| DNA methylation | `$COPILOT_HOME/wgbs-codebank` (`WGBS_CODEBANK`) | `git pull` there, then `scripts/release.sh X.Y.Z` and `ops/release approve vX.Y.Z --bank wgbs` (the site runs `wgbs-codebank-live`) |
 
 Every run records the code bank's version and commit in its provenance. On a laptop, clone a code bank next to the site
 (`../rnaseq-codebank`) or set its variable in `.env`.
