@@ -4,6 +4,10 @@
 #   ops/release approve v0.6.0       make it live (the bioinformatician who made the release)
 #   ops/release preview v0.6.0       run the staging site on port 8001 to look at it
 #   ops/release status | rollback --yes
+# Every code bank the same way; add --bank for the others (default: the RNA-seq code bank):
+#   ops/release approve v0.4.2 --bank msi        (spatial lipidomics)
+#   ops/release approve v0.1.2 --bank wgbs       (DNA methylation)
+#   ops/release status                           (every code bank)
 #
 # Where Python comes from: $COPILOT_PYTHON, else backend/.venv, else (on a server with the image, e.g. Ada)
 # the image $COPILOT_HOME/rnaseq-copilot.sif with $COPILOT_HOME bound at the same path, else python3.
@@ -41,7 +45,7 @@ if [ -z "$PY" ] && [ -z "$IN_CONTAINER" ] && [ -f "$SIF" ]; then
   # this site's own site-env.sh over the image's copy (older images read only theirs)
   [ -f "$SITE/containers/site-env.sh" ] && BINDS="$BINDS,$(readlink -f "$SITE/containers/site-env.sh"):/opt/app/site-env.sh"
   ENVS="COPILOT_HOME=$HOME_DIR,USER=${USER:-$(id -un)}"
-  for v in COPILOT_CODEBANK_REPO OLLAMA_URL RELEASE_AGENT_MODEL RELEASE_AGENT_TIMEOUT RELEASE_AGENT_CONTEXT \
+  for v in RELEASE_BANK COPILOT_CODEBANK_REPO OLLAMA_URL RELEASE_AGENT_MODEL RELEASE_AGENT_TIMEOUT RELEASE_AGENT_CONTEXT \
            RELEASE_FINAL_TESTS PREVIEW_PORT; do
     [ -n "${!v:-}" ] && ENVS="$ENVS,$v=${!v}"
   done
@@ -56,13 +60,21 @@ fi
 [ -n "$PY" ] || PY="$(command -v python3)"
 
 if [ "${1:-}" = "preview" ]; then
-  TAG="${2:?usage: ops/release preview vX.Y.Z}"
-  STAGE="$HOME_DIR/staging/$TAG/site"
-  [ -d "$STAGE" ] || { echo "No staging copy for $TAG (run: ops/release integrate $TAG)"; exit 1; }
+  TAG="${2:?usage: ops/release preview vX.Y.Z [--bank rnaseq|msi|wgbs]}"
+  BANK="${RELEASE_BANK:-rnaseq}"
+  [ "${3:-}" = "--bank" ] && BANK="${4:?--bank needs rnaseq, msi or wgbs}"
+  case "$BANK" in
+    rnaseq) NAME=$TAG;        export CODEBANK_DIR="$HOME_DIR/codebank-releases/$TAG" ;;
+    msi)    NAME=msi-$TAG;    export MSI_CODEBANK="$HOME_DIR/msi-codebank-releases/$TAG" ;;
+    wgbs)   NAME=wgbs-$TAG;   export WGBS_CODEBANK="$HOME_DIR/wgbs-codebank-releases/$TAG" ;;
+    *) echo "Unknown code bank $BANK (rnaseq, msi or wgbs)"; exit 1 ;;
+  esac
+  STAGE="$HOME_DIR/staging/$NAME/site"
+  [ -d "$STAGE" ] || { echo "No staging copy for $TAG of $BANK (run: ops/release integrate $TAG --bank $BANK)"; exit 1; }
   (cd "$STAGE/frontend" && npm run build >/dev/null)
   cd "$STAGE/backend"
-  echo "Staging site for $TAG on http://localhost:${PREVIEW_PORT:-8001} (its own data folder; Ctrl-C to stop)"
-  CODEBANK_DIR="$HOME_DIR/codebank-releases/$TAG" OMICS_DATA_DIR="$HOME_DIR/staging/$TAG/preview-data" \
+  echo "Staging site for $BANK $TAG on http://localhost:${PREVIEW_PORT:-8001} (its own data folder; Ctrl-C to stop)"
+  OMICS_DATA_DIR="$HOME_DIR/staging/$NAME/preview-data" \
     FRONTEND_DIST="$STAGE/frontend/dist" exec "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "${PREVIEW_PORT:-8001}"
 fi
 cd "$SITE/backend"
