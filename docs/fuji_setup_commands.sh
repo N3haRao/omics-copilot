@@ -94,6 +94,10 @@ scripts/release.sh 0.6.1
 # reused). It ends with READY or NEEDS ATTENTION and the review to read:
 less $COPILOT_HOME/staging/v0.6.1/RELEASE_REVIEW.md
 $COPILOT_HOME/copilot/ops/release approve v0.6.1      # restarts the site with the new version
+# The spatial lipidomics and DNA methylation code banks the same way, with --bank:
+#   cd $COPILOT_HOME/msi-codebank && scripts/release.sh 0.4.3   ->  ops/release approve v0.4.3 --bank msi
+#   cd $COPILOT_HOME/wgbs-codebank && scripts/release.sh 0.1.3  ->  ops/release approve v0.1.3 --bank wgbs
+#   $COPILOT_HOME/copilot/ops/release status                    (every code bank)
 # Step by step: $COPILOT_HOME/copilot/docs/RELEASES.md
 
 
