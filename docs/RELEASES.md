@@ -2,6 +2,10 @@
 
 How a change to the lab's code bank reaches the website, step by step. Everything happens on the server (Ada, or the GPU server later) with local git. GitHub is not needed.
 
+**Every code bank goes through the same steps:** RNA-seq (`codebank/`), spatial lipidomics (`msi-codebank/`) and
+DNA methylation (`wgbs-codebank/`). The commands below are for the RNA-seq code bank; for the others add
+`--bank msi` or `--bank wgbs` (see [Other code banks](#other-code-banks)).
+
 **In short:** a bioinformatician releases the code bank. The site checks itself against the release in a staging copy, and the release agent (an open-weight coding model) fixes the site there if needed. The same bioinformatician reads the review and approves it, and the site restarts with the new version. Nothing goes live without that approval, and every step can be undone.
 
 ## The folders
@@ -157,3 +161,26 @@ $COPILOT_HOME/copilot/ops/release rollback --yes  # back to the previous release
 - a release that needs a new upload handler (forbidden edits are refused, then approve and rollback);
 - a model that stops answering (not approvable);
 - the workspace limits.
+
+## Other code banks
+
+The spatial lipidomics and DNA methylation code banks are released exactly the same way. Each has its own
+`scripts/release.sh` (it checks the version numbers and CHANGELOG, runs the code bank's tests, tags the release
+and starts the website's check), and each command takes `--bank`:
+
+| | RNA-seq | Spatial lipidomics | DNA methylation |
+|---|---|---|---|
+| Work and release in | `$COPILOT_HOME/codebank` | `$COPILOT_HOME/msi-codebank` | `$COPILOT_HOME/wgbs-codebank` |
+| Release | `scripts/release.sh 0.10.1` | `scripts/release.sh 0.4.3` | `scripts/release.sh 0.1.3` |
+| Review | `staging/v0.10.1/RELEASE_REVIEW.md` | `staging/msi-v0.4.3/RELEASE_REVIEW.md` | `staging/wgbs-v0.1.3/RELEASE_REVIEW.md` |
+| Approve | `ops/release approve v0.10.1` | `ops/release approve v0.4.3 --bank msi` | `ops/release approve v0.1.3 --bank wgbs` |
+| The site runs | `codebank-live` | `msi-codebank-live` | `wgbs-codebank-live` |
+| Site checks | manifest contract, then every site test | the spatial lipidomics tests (a real example analysis with `envs/msi`), then every site test | the DNA methylation tests (a real example analysis with `envs/wgbs`), then every site test |
+| State | `release-state.json` | `release-state-msi.json` | `release-state-wgbs.json` |
+
+- `ops/release status` shows every code bank; `ops/release preview <tag> --bank msi` and
+  `ops/release rollback --yes --bank msi` work as above.
+- Before a code bank's first approved release, the site uses its folder (`msi-codebank/`, `wgbs-codebank/`) as it is.
+- Releases of different code banks are independent: approving one never changes another's live version. A rollback
+  that would also undo a later release of another code bank (both changed the site) stops and says what to undo by hand.
+
