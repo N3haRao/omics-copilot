@@ -81,7 +81,12 @@ def root() -> Path:
 
 
 def codebank_dir() -> Path:
-    return Path(os.environ.get("MSI_CODEBANK") or home() / "msi-codebank")
+    """$MSI_CODEBANK; else the approved release ($COPILOT_HOME/msi-codebank-live, ops/release approve --bank msi);
+    else the code bank's clone ($COPILOT_HOME/msi-codebank), before any release is approved."""
+    if os.environ.get("MSI_CODEBANK"):
+        return Path(os.environ["MSI_CODEBANK"])
+    live = home() / "msi-codebank-live"
+    return live.resolve() if (live / "scripts" / "run_msi.py").exists() else home() / "msi-codebank"
 
 
 def python() -> str | None:
@@ -1103,3 +1108,4 @@ def chat(job_id: str, question: str, llm) -> dict:
 def reset_chat(job_id: str) -> dict:
     _chat_path(job_id).unlink(missing_ok=True)
     return {"transcript": []}
+
