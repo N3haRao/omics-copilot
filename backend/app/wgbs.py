@@ -67,7 +67,12 @@ def home() -> Path:
 
 
 def codebank_dir() -> Path:
-    return Path(os.environ.get("WGBS_CODEBANK") or home() / "wgbs-codebank")
+    """$WGBS_CODEBANK; else the approved release ($COPILOT_HOME/wgbs-codebank-live, ops/release approve --bank wgbs);
+    else the code bank's clone ($COPILOT_HOME/wgbs-codebank), before any release is approved."""
+    if os.environ.get("WGBS_CODEBANK"):
+        return Path(os.environ["WGBS_CODEBANK"])
+    live = home() / "wgbs-codebank-live"
+    return live.resolve() if (live / "scripts" / "run_wgbs.R").exists() else home() / "wgbs-codebank"
 
 
 # ---- The code bank and its tools ---------------------------------------------------------------------------
