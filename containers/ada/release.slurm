@@ -2,12 +2,15 @@
 # =============================================================================
 # release.slurm  --  bring a code bank release into the site, with the release agent, as a SLURM job
 # =============================================================================
-# Normally submitted by the code bank's scripts/release.sh (TAG and COPILOT_CODEBANK_REPO are set):
-#   cd $COPILOT_HOME/codebank && scripts/release.sh 0.6.1
+# Normally submitted by a code bank's scripts/release.sh (TAG, RELEASE_BANK and COPILOT_CODEBANK_REPO are set):
+#   cd $COPILOT_HOME/codebank && scripts/release.sh 0.6.1            (RNA-seq)
+#   cd $COPILOT_HOME/msi-codebank && scripts/release.sh 0.4.2        (spatial lipidomics: RELEASE_BANK=msi)
+#   cd $COPILOT_HOME/wgbs-codebank && scripts/release.sh 0.1.2       (DNA methylation: RELEASE_BANK=wgbs)
 # By hand:
 #   TAG=v0.6.1 sbatch containers/ada/release.slurm
 #   TAG=v0.6.1 sbatch --gres=gpu:1 containers/ada/release.slurm     # on a SLURM cluster with GPUs
 #   TAG=v0.6.1 bash containers/ada/release.slurm                    # without SLURM (fuji), in the foreground
+#   TAG=v0.4.2 RELEASE_BANK=msi bash containers/ada/release.slurm   # another code bank
 #
 # If the site is running on this machine, its model server is reused (one Ollama on the GPU, which swaps
 # the idle site model out for the coding model), so the two never compete for GPU memory.
@@ -74,16 +77,19 @@ if [ -n "$OPORT" ]; then
   echo "Model: $RELEASE_AGENT_MODEL on the $WHERE"
 fi
 
-echo "Integrating code bank $TAG into $SITE ..."
+BANK=${RELEASE_BANK:-rnaseq}
+export RELEASE_BANK=$BANK
+if [ "$BANK" = rnaseq ]; then NAME=$TAG; OPT=""; else NAME=$BANK-$TAG; OPT=" --bank $BANK"; fi
+echo "Integrating the $BANK code bank $TAG into $SITE ..."
 set +e
-"$SITE/ops/release" integrate "$TAG" ${RELEASE_AGENT_MODE:+--agent $RELEASE_AGENT_MODE}
+"$SITE/ops/release" integrate "$TAG" --bank "$BANK" ${RELEASE_AGENT_MODE:+--agent $RELEASE_AGENT_MODE}
 rc=$?
 set -e
 echo
 case $rc in
-  0) echo "READY. The releasing bioinformatician reads $COPILOT_HOME/staging/$TAG/RELEASE_REVIEW.md, then runs:"
-     echo "     $SITE/ops/release approve $TAG" ;;
-  2) echo "NEEDS ATTENTION: a check failed. Read $COPILOT_HOME/staging/$TAG/RELEASE_REVIEW.md (the live site is unchanged)." ;;
+  0) echo "READY. The releasing bioinformatician reads $COPILOT_HOME/staging/$NAME/RELEASE_REVIEW.md, then runs:"
+     echo "     $SITE/ops/release approve $TAG$OPT" ;;
+  2) echo "NEEDS ATTENTION: a check failed. Read $COPILOT_HOME/staging/$NAME/RELEASE_REVIEW.md (the live site is unchanged)." ;;
   *) echo "The release command failed (exit $rc); see above. The live site is unchanged." ;;
 esac
 exit $rc
