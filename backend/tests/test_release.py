@@ -71,6 +71,8 @@ def home(tmp_path, monkeypatch):
     sh(h / "copilot", "git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "site under test")
     tag(h / "codebank", "v0.6.0")
     monkeypatch.setenv("RELEASE_FINAL_TESTS", "tests_quick")
+    for k in ("RELEASE_BANK", "COPILOT_CODEBANK_REPO"):     # e.g. when these tests run inside a release check
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.delenv("COPILOT_RESTART_CMD", raising=False)
     return cli.Paths(home=h, codebank=h / "codebank", site=h / "copilot")
 
@@ -112,12 +114,11 @@ def test_release_without_site_changes(home):
     assert "Not needed: the site already works" in review and "ops/release approve v0.6.0" in review
     with pytest.raises(cli.ReleaseError, match="released by alice"):
         cli.approve(home, "v0.6.0", user="bob", out=lambda *_: None)
-    # the site's codebank/ submodule at another commit than the one recorded (a pulled submodule update): not a change
+    # a codebank/ folder left in the site from when the code bank was a submodule: not a change
     sub = home.site / "codebank"
     shutil.rmtree(sub, ignore_errors=True)
     sh(home.site, "git", "clone", "-q", str(home.codebank), "codebank")
-    sh(sub, "git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "elsewhere")
-    assert " codebank" in sh(home.site, "git", "status", "--porcelain", "--untracked-files=no")
+    assert cli._site_changed(home.site) == ""
     readme = home.site / "README.md"
     readme.write_text(readme.read_text() + "edited on the server\n")        # a real local edit still blocks approval
     with pytest.raises(cli.ReleaseError, match="uncommitted changes"):
@@ -296,3 +297,86 @@ def test_example_data_comes_along_to_a_new_release(tmp_path):
     assert (new / "data" / "example" / "airway" / "airway_counts.csv").read_text().startswith("gene_id")
     assert (new / "data" / "example" / "pasilla" / "x.csv").read_text() == "new"    # never overwritten
     cli._carry_examples(tmp_path / "missing", new)                                     # nothing to carry: no error
+
+
+def test_approve_copies_examples_from_the_code_bank_checkout(tmp_path, monkeypatch):
+    """On fuji the examples were made in the code bank checkout, not in a release folder."""
+    class P:  # the paths _point_live uses
+        home = tmp_path
+        releases = tmp_path / "codebank-releases"
+        codebank = tmp_path / "codebank"
+        live_link = tmp_path / "codebank-live"
+    (P.codebank / "data" / "example" / "airway").mkdir(parents=True)
+    (P.codebank / "data" / "example" / "airway" / "a.csv").write_text("x")
+    (P.releases / "v0.9.0").mkdir(parents=True)
+    monkeypatch.setattr(cli, "_checkout_release", lambda p, tag: p.releases / tag)
+    cli._point_live(P, "v0.9.0")
+    assert (P.releases / "v0.9.0" / "data" / "example" / "airway" / "a.csv").exists()
+    assert P.live_link.resolve() == (P.releases / "v0.9.0").resolve()
+
+
+# ---- every code bank the same way (--bank msi / wgbs) ---------------------------------------------------------
+def fake_wgbs_codebank(d: Path, version: str) -> None:
+    (d / "scripts").mkdir(parents=True, exist_ok=True)
+    (d / "R").mkdir(exist_ok=True)
+    (d / "manifest").mkdir(exist_ok=True)
+    (d / "scripts" / "run_wgbs.R").write_text("cat('Step 1/1: W01_validate_inputs ...\\n')\n")
+    (d / "R" / "utils.R").write_text(f'CODE_BANK_VERSION <- "{version}"\n')
+    (d / "manifest" / "tools.yaml").write_text(f"code_bank: wgbs-codebank\nversion: {version}\n")
+    with open(d / "CHANGELOG.md", "a") as f:
+        f.write(f"\n## v{version} (2026-12-24)\n\n- Version {version}.\n")
+
+
+def test_other_code_banks_release_the_same_way(home, monkeypatch):
+    from app import wgbs
+    monkeypatch.delenv("WGBS_RSCRIPT", raising=False)       # no real analysis against the toy code bank
+    monkeypatch.delenv("WGBS_CODEBANK", raising=False)
+    monkeypatch.delenv("RELEASE_BANK", raising=False)
+    cb = home.home / "wgbs-codebank"
+    cb.mkdir()
+    sh(cb, "git", "init", "-q")
+    fake_wgbs_codebank(cb, "0.1.0")
+    sh(cb, "git", "add", "-A")
+    sh(cb, "git", "-c", "user.name=alice", "-c", "user.email=a@x", "commit", "-q", "-m", "0.1.0")
+    tag(cb, "v0.1.0")
+    p = cli.Paths(home=home.home, site=home.site, bank="wgbs")
+    assert p.codebank == cb and p.staging("v0.1.0") == home.home / "staging" / "wgbs-v0.1.0"
+
+    # before any release is approved the site uses the clone; after approval, the approved release
+    monkeypatch.setenv("COPILOT_HOME", str(home.home))
+    assert wgbs.codebank_dir() == cb
+    pend = cli.integrate(p, "v0.1.0", agent_mode="never", final_tests="tests_quick", out=lambda *_: None)
+    assert pend["ready"] and pend["bank"] == "wgbs" and pend["branch"] == "release/wgbs-v0.1.0", pend
+    review = (p.staging("v0.1.0") / "RELEASE_REVIEW.md").read_text()
+    assert "DNA methylation code bank v0.1.0" in review and "ops/release approve v0.1.0 --bank wgbs" in review
+    assert "## v0.1.0" in review                                        # its CHANGELOG entry
+    cli.approve(p, "v0.1.0", user="alice", out=lambda *_: None)
+    assert (home.home / "wgbs-codebank-live").resolve() == (home.home / "wgbs-codebank-releases" / "v0.1.0").resolve()
+    assert wgbs.codebank_dir() == (home.home / "wgbs-codebank-releases" / "v0.1.0").resolve()
+    assert (home.site / "WGBS_CODEBANK_RELEASE").read_text().startswith("v0.1.0 ")
+    # the RNA-seq code bank's releases are separate
+    assert cli.Paths(home=home.home, site=home.site).load()["live"] is None
+    assert not (home.home / "codebank-live").exists()
+
+    # the next version goes live only once approved; rollback goes back one version, then to the clone
+    fake_wgbs_codebank(cb, "0.1.1")
+    sh(cb, "git", "add", "-A")
+    sh(cb, "git", "-c", "user.name=alice", "-c", "user.email=a@x", "commit", "-q", "-m", "0.1.1")
+    tag(cb, "v0.1.1")
+    cli.integrate(p, "v0.1.1", agent_mode="never", final_tests="tests_quick", out=lambda *_: None)
+    assert wgbs.codebank_dir() == (home.home / "wgbs-codebank-releases" / "v0.1.0").resolve()
+    cli.approve(p, "v0.1.1", user="alice", out=lambda *_: None)
+    assert wgbs.codebank_dir().name == "v0.1.1"
+    cli.rollback(p, yes=True, user="alice", out=lambda *_: None)
+    assert wgbs.codebank_dir().name == "v0.1.0"
+    cli.rollback(p, yes=True, user="alice", out=lambda *_: None)
+    assert not (home.home / "wgbs-codebank-live").exists() and wgbs.codebank_dir() == cb
+
+    # status of every code bank; a bad bank name
+    out = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a))))
+    assert cli.main(["--home", str(home.home), "status"]) == 0
+    text = "\n".join(out)
+    assert "[rnaseq]" in text and "[msi]" in text and "[wgbs]" in text and "(not cloned)" in text
+    with pytest.raises(cli.ReleaseError, match="Unknown code bank"):
+        cli.Paths(home=home.home, bank="atac")
