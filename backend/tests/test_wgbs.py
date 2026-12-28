@@ -1,6 +1,6 @@
 """DNA methylation (WGBS) workspace: folder inspection (FASTQ pairs, call files of each format, shorter sample IDs), the
 setup assistant and checks, the job's sample sheet and config, and (when the WGBS code bank and its tools are available)
-the example run from reads, read back through every results endpoint."""
+a run from simulated reads read back through every results endpoint, and the site's example on real data."""
 from __future__ import annotations
 
 import gzip
@@ -144,7 +144,17 @@ def test_shared_genomes(tmp_path, monkeypatch):
     assert fa == g / "mm10.fa" and gtf == g / "genes.gtf" and src == "shared genome mm10"
 
 
-# ---- the example, run for real (WGBS code bank + its tools) --------------------------------------------------------
+# ---- a run from reads, for real (WGBS code bank + its tools): simulated reads with known answers --------------------
+def _run_to_end(spec: dict, seconds: int = 1800) -> dict:
+    job = wgbs.wgbs_jobs.start(spec)
+    for _ in range(seconds):
+        j = wgbs.wgbs_jobs.load(job["id"])
+        if j["status"] in wgbs.FINAL:
+            return j
+        time.sleep(1)
+    return wgbs.wgbs_jobs.load(job["id"])
+
+
 @pytest.fixture(scope="module")
 def finished(tmp_path_factory):
     cb = Path(os.environ.get("WGBS_CODEBANK") or "/home/user/wgbs-codebank")
@@ -156,22 +166,21 @@ def finished(tmp_path_factory):
     mp.setattr(settings, "data_dir", home / "data")
     mp.setenv("WGBS_CODEBANK", str(cb))
     mp.setenv("COPILOT_HOME", str(home))
-    spec = wgbs.example_spec()
+    syn = home / "synthetic"
+    import subprocess
+    subprocess.run([r, str(cb / "scripts" / "make_synthetic.R"), "--out", str(syn)], check=True, capture_output=True, cwd=cb)
+    spec = {"folder": str(syn), **wgbs.inspect_folder(syn), "control": "control", "case": "case", "options": {"min_gene_length": 2000}}
     assert spec["input_kind"] == "fastq" and len(spec["rows"]) == 6 and all(r["group"] for r in spec["rows"])
     assert wgbs.check(spec)["ok"]
-    job = wgbs.wgbs_jobs.start(spec)
-    for _ in range(1200):
-        j = wgbs.wgbs_jobs.load(job["id"])
-        if j["status"] in wgbs.FINAL:
-            break
-        time.sleep(1)
+    j = _run_to_end(spec)
+    j["truth"] = json.loads((syn / "truth.json").read_text())
     yield j
     mp.undo()
 
 
-def test_example_runs_and_reads_back(finished):
+def test_reads_run_and_read_back(finished):
     assert finished["status"] == "success", finished.get("error")
-    truth = json.loads((wgbs.example_dir() / "truth.json").read_text())
+    truth = finished["truth"]
     ov = wgbs.overview(finished["id"])
     assert ov["done"] and all(s["status"] == "done" for s in ov["progress"])
     assert any("mCA" in h and "higher in case" in h for h in ov["headline"]), ov["headline"]
@@ -197,6 +206,26 @@ def test_example_runs_and_reads_back(finished):
     assert ctx["samples_table"] and ctx["differential"]["n_dmrs"] == len(truth["dmrs"]) and ctx.get("asked_genes_levels")
     with pytest.raises(KeyError):
         wgbs.safe_file(finished["id"], "../../job.json")
+
+
+# ---- the site's example: real data (Lister et al. 2013), from WGBS_EXAMPLE_FROM (the files already downloaded) ------
+def test_real_example(tmp_path, monkeypatch):
+    cb = Path(os.environ.get("WGBS_CODEBANK") or "/home/user/wgbs-codebank")
+    r, src = os.environ.get("WGBS_RSCRIPT"), os.environ.get("WGBS_EXAMPLE_FROM")
+    if not r or not src or not (cb / "scripts" / "make_example_data.R").exists():
+        pytest.skip("set WGBS_RSCRIPT and WGBS_EXAMPLE_FROM (a folder with the Lister 2013 files) to run the real example (~10 min)")
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+    monkeypatch.setenv("WGBS_CODEBANK", str(cb))
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    spec = wgbs.example_spec()
+    assert spec["input_kind"] == "calls" and len(spec["rows"]) == 6 and spec["control"] == "glia" and spec["case"] == "neuron"
+    assert {r["group"] for r in spec["rows"]} == {"neuron", "glia"} and spec["options"] == {"chromosomes": ["chr19"]}
+    assert all(r["sample_id"].startswith(r["group"]) for r in spec["rows"])          # names from the example's sheet
+    assert wgbs.check(spec)["ok"], wgbs.check(spec)
+    j = _run_to_end(spec, 3600)
+    assert j["status"] == "success", j.get("error")
+    gm = wgbs.overview(j["id"])["summaries"]["levels"]["group_means"]
+    assert gm["neuron"]["mCA"] > 2.5 * gm["glia"]["mCA"], gm
 
 
 def test_linked_files_count_but_paths_cannot_leave_the_folder(tmp_path):
