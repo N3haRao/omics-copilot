@@ -159,7 +159,7 @@ export default function Rare() {
         <div className="hero-actions">
           <button type="button" onClick={() => setPicking(true)} disabled={busy !== null || !status?.available}>Choose the folder on the server</button>
           <button type="button" className="secondary" onClick={tryExample} disabled={busy !== null || !status?.available}>
-            {busy === "example" ? <><span className="spinner" /> Preparing the example…</> : "Try the example (3 patients, 119-sample cohort)"}</button>
+            {busy === "example" ? <><span className="spinner" /> Preparing the example…</> : "Try the example (real patients, Kremer et al. 2017)"}</button>
           {busy === "inspect" && <span className="muted small"><span className="spinner" /> Reading the files…</span>}
         </div>
         {picking && <ServerPicker mode="folder" accept={[]} help="Open the folder that holds the counts table and the other files, then press Use this folder." onClose={() => setPicking(false)} onPick={(t) => { setPicking(false); if (t[0]) chooseFolder(t[0]); }} />}
