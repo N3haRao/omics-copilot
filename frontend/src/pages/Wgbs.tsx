@@ -82,7 +82,7 @@ export default function Wgbs() {
       const ex = await api.wgbs.example();
       setFolder({ folder: ex.folder, label: ex.folder_label, files: ex.files, pick: ex.pick, input_kind: ex.input_kind });
       setSetup({ rows: ex.rows, control: ex.control, case: ex.case, title: ex.title, description: ex.description, options: ex.options });
-      setMessages([{ role: "assistant", text: `${ex.description} I filled in the setup below. Press **Start the analysis** (about 2 minutes), or ask me anything first.` }]);
+      setMessages([{ role: "assistant", text: `${ex.description} I filled in the setup below. Press **Start the analysis** (about 10 minutes), or ask me anything first.` }]);
       openChat();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
   }
@@ -158,9 +158,10 @@ export default function Wgbs() {
           call file per sample (Bismark cytosine reports or .cov, allc files from GEO); optionally the genome (FASTA), a GTF and a sample sheet.</p>
         <div className="hero-actions">
           <button type="button" onClick={() => setPicking(true)} disabled={busy !== null || !status?.available}>Choose the folder on the server</button>
-          <button type="button" className="secondary" onClick={tryExample} disabled={busy !== null || !status?.available || !status?.aligner}
-            title={status && !status.aligner ? "The example starts from reads and needs Bismark" : undefined}>
-            {busy === "example" ? <><span className="spinner" /> Preparing the example…</> : "Try the example (6 samples, simulated reads)"}</button>
+          <button type="button" className="secondary" onClick={tryExample} disabled={busy !== null || !status?.available}
+            title={status && !status.example.ready ? "Downloads the data from GEO the first time (about 520 MB, a few minutes)" : undefined}>
+            {busy === "example" ? <><span className="spinner" /> {status?.example.ready ? "Preparing the example…" : "Downloading the example data (a few minutes)…"}</>
+              : "Try the example (real data: neurons vs glia, Lister 2013)"}</button>
           {busy === "inspect" && <span className="muted small"><span className="spinner" /> Reading the files…</span>}
         </div>
         {picking && <ServerPicker mode="folder" accept={[]} help="Open the folder that holds the FASTQ files or the methylation call files (they can be in subfolders), then press Use this folder." onClose={() => setPicking(false)} onPick={(t) => { setPicking(false); if (t[0]) chooseFolder(t[0]); }} />}
