@@ -119,7 +119,7 @@ def status() -> dict:
     elif not rscript():
         why = "The WGBS tools are not installed on this server: run wgbs-codebank/install/install_wgbs.sh."
     return {"available": why is None, "why": why, "version": version(), "aligner": has_aligner() if not why else False,
-            "genomes": genomes(), "example": {"ready": (example_dir() / "wgbs.yaml").exists()},
+            "genomes": genomes(), "example": {"ready": (example_dir() / "expected.json").exists()},
             "steps": [{"name": k, "text": v} for k, v in STEP_TEXT.items()]}
 
 
@@ -283,38 +283,46 @@ def example_dir() -> Path:
 
 
 def prepare_example() -> Path:
+    """The example: real mouse brain WGBS (Lister et al. 2013, GEO GSE47966), made once by the code bank's
+    scripts/make_example_data.R (downloads ~520 MB from GEO and UCSC on first use; or make it by hand into this folder)."""
     d = example_dir()
-    if (d / "wgbs.yaml").exists():
+    if (d / "wgbs.yaml").exists() and (d / "expected.json").exists():   # an older, simulated example is replaced
         return d
     r = rscript()
     if not r:
         raise WgbsError(status()["why"] or "The WGBS tools are not installed.")
-    tmp = root() / f"example.tmp{secrets.token_hex(3)}"
+    script = codebank_dir() / "scripts" / "make_example_data.R"
+    if not script.exists():
+        raise WgbsError("This version of the WGBS code bank has no example data script (it needs version 0.1.3 or later).")
+    tmp = root() / "example.partial"          # kept between attempts: a second click resumes the downloads
     tmp.mkdir(parents=True, exist_ok=True)
-    p = subprocess.run([r, str(codebank_dir() / "scripts" / "make_synthetic.R"), "--out", str(tmp)], capture_output=True, text=True,
-                       timeout=900, cwd=codebank_dir())
+    src = os.environ.get("WGBS_EXAMPLE_FROM")   # a folder that already has the files (no download; e.g. a server without internet)
+    p = subprocess.run([r, str(script), "--out", str(tmp)] + (["--from", src] if src else []), capture_output=True, text=True,
+                       timeout=7200, cwd=codebank_dir(),
+                       env=dict(os.environ, PATH=tools_path()))
     if p.returncode != 0 or not (tmp / "wgbs.yaml").exists():
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise WgbsError("Could not build the example: " + (p.stderr or p.stdout)[-400:])
+        raise WgbsError("Could not download the example data (GEO / UCSC): " + (p.stderr or p.stdout)[-400:]
+                        + " Try again (finished downloads are kept), or make it by hand: Rscript scripts/make_example_data.R --out "
+                        + str(d))
     shutil.rmtree(d, ignore_errors=True)
     tmp.rename(d)
     return d
 
 
 def example_spec() -> dict:
-    if not has_aligner():
-        raise WgbsError("The example starts from reads and needs Bismark, which is not installed with the WGBS tools on this server.")
     d = prepare_example()
     info = inspect_folder(d)
-    truth = json.loads((d / "truth.json").read_text()) if (d / "truth.json").exists() else {}
-    n = len(truth.get("dmrs") or []) or 10
-    return {"folder": str(d), "folder_label": "Example: simulated bisulfite reads with known answers", **info,
-            "control": "control", "case": "case", "title": "Example: case vs control, simulated reads",
-            "options": {"min_gene_length": 2000},
-            "description": (f"Simulated paired-end bisulfite reads of 3 control and 3 case samples from a small genome with genes, CpG islands "
-                            f"and an unmethylated lambda spike-in. Planted: {n} regions where CpG methylation differs by 40 points between the "
-                            "groups (half higher, half lower in the case group), and non-CpG (CA) methylation of about 5% over gene bodies in "
-                            "the case group only, as in neurons. Conversion is 99.5%.")}
+    import yaml
+    cfg = yaml.safe_load((d / "wgbs.yaml").read_text()) or {}
+    chrom = cfg.get("chromosomes") or []
+    return {"folder": str(d), "folder_label": "Example: mouse frontal cortex, neurons vs glia (Lister et al. 2013)", **info,
+            "control": cfg.get("control", "glia"), "case": cfg.get("case", "neuron"),
+            "title": "Example: neurons vs glia, mouse frontal cortex",
+            "options": {"chromosomes": chrom} if chrom else {},
+            "description": ("Real whole-genome bisulfite sequencing of mouse frontal cortex (Lister et al. 2013, Science; GEO GSE47966): "
+                            "NeuN+ neurons and NeuN- glia sorted at three ages (6 weeks, 7 weeks, 12 months), methylation calls of "
+                            f"chromosome {', '.join(c.replace('chr', '') for c in chrom) or 'all'} with the mm9 genome and RefSeq genes. "
+                            "Expected: neurons have about 3 times the mCA of glia (about 5% vs 1.6%), building up over gene bodies.")}
 
 
 # ---- Setup assistant -------------------------------------------------------------------------------------------------
@@ -1015,7 +1023,7 @@ def run_info(job_id: str) -> dict:
         info["now"] = cur["text"] if cur else "starting"
         info["estimated_time"] = ("from methylation calls: a few minutes per sample for a whole mouse or human genome (samples are read "
                                   "in parallel) plus 10-30 minutes for the comparison; from reads: aligning takes several hours per sample "
-                                  "for a whole genome at 30x (much less for a small test); the example takes about 2 minutes")
+                                  "for a whole genome at 30x (much less for a small test); the example (one chromosome, 6 samples) takes about 10 minutes")
         info["what_you_get"] = ("Methylation levels per sample in each context (mCG, mCA, mCT, mCC), line plots of mCG and mCA across "
                                 "genes, a PCA of the samples, the regions whose methylation differs between the groups with the genes "
                                 "near them, genes whose gene-body mCA differs, quality checks, a report and a methods paragraph.")
