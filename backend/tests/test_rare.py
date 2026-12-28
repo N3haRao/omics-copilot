@@ -1,5 +1,6 @@
 """Rare-disease workspace: folder inspection, the setup assistant and checks, and (when the RNA-seq code bank with the
-rare module and its R are available) the example run read back through every results endpoint."""
+rare module and its R are available) the example, real patients from Kremer et al. 2017, run and read back through
+every results endpoint."""
 from __future__ import annotations
 
 import json
@@ -99,7 +100,7 @@ def test_job_writes_sheet_and_config(tmp_path, monkeypatch):
     assert job["probands"] == ["S01"]
 
 
-# ---- the example, run for real (RNA-seq code bank with the rare module + its R) -------------------------------
+# ---- the example, run for real (RNA-seq code bank with the rare module + its R): real patients ----------------
 @pytest.fixture(scope="module")
 def finished(tmp_path_factory):
     cb = Path(os.environ.get("RARE_CODEBANK") or "/home/user/rnaseq-codebank")
@@ -114,7 +115,10 @@ def finished(tmp_path_factory):
     if hasattr(codebank.manifest, "cache_clear"):
         codebank.manifest.cache_clear()
     spec = rare.example_spec()
-    assert {"P1", "P2", "P3"} - set(json.loads((rare.example_dir() / "truth.json").read_text())) == set()
+    expected = json.loads((rare.example_dir() / "expected.json").read_text())
+    assert expected["probands"] == ["sample1", "sample3"] and not (rare.example_dir() / "truth.json").exists()
+    assert [x["sample_id"] for x in spec["rows"] if x["role"] == "proband"] == ["sample1", "sample3"]
+    assert rare.check(spec)["ok"], rare.check(spec)
     job = rare.rare_jobs.start(spec)
     for _ in range(900):
         j = rare.rare_jobs.load(job["id"])
@@ -127,20 +131,18 @@ def finished(tmp_path_factory):
 
 def test_example_runs_and_reads_back(finished):
     assert finished["status"] == "success", finished.get("error")
-    truth = json.loads((rare.example_dir() / "truth.json").read_text())
     ov = rare.overview(finished["id"])
     assert ov["done"] and all(s["status"] == "done" for s in ov["progress"])
-    assert any(truth["GX"] in h for h in ov["headline"])
-    c = rare.candidates(finished["id"], truth["P1"])["rows"]
-    assert c[0]["gene"] == truth["GX"] and c[0]["n_rna_signals"] >= 2
-    for name in ("expression", "splicing", "mae"):
-        spec = rare.chart(finished["id"], name, truth["P1"])
-        assert spec["type"] == "scatter" and len(spec["x"]) == len(spec["y"]) > 0
+    assert any("MCOLN1" in h for h in ov["headline"]), ov["headline"]
+    c3 = rare.candidates(finished["id"], "sample3")["rows"]
+    assert c3[0]["gene"] == "MCOLN1" and c3[0]["splicing"]
+    spec = rare.chart(finished["id"], "splicing", "sample1")
+    assert spec["type"] == "scatter" and "TIMMDC1" in spec["label"]
+    assert rare.chart(finished["id"], "expression", "sample1")["type"] == "message"     # no gene counts in the example
     assert rare.qc_table(finished["id"])["rows"]
     assert rare.bundle(finished["id"]).stat().st_size > 1000
-    ctx = rare.chat_context(finished["id"], f"is {truth['GX']} abnormal?")
-    p1 = ctx["patients"][truth["P1"]]
-    assert p1["candidates"][0]["gene"] == truth["GX"] and p1["asked_expression"]
+    ctx = rare.chat_context(finished["id"], "is MCOLN1 abnormal?")
+    assert ctx["patients"]["sample3"]["candidates"][0]["gene"] == "MCOLN1" and ctx["patients"]["sample3"]["asked_splicing"]
     with pytest.raises(KeyError):
         rare.safe_file(finished["id"], "../../job.json")
 
