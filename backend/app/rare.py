@@ -224,12 +224,17 @@ def example_dir() -> Path:
 
 
 def example_status() -> dict:
-    return {"ready": (example_dir() / "rare.yaml").exists()}
+    return {"ready": _example_current(example_dir())}
+
+
+def _example_current(d: Path) -> bool:
+    """The real-data example (it has expected.json); an older example with planted answers (truth.json) is made again."""
+    return (d / "rare.yaml").exists() and (d / "expected.json").exists()
 
 
 def prepare_example() -> Path:
     d = example_dir()
-    if (d / "rare.yaml").exists():
+    if _example_current(d):
         return d
     r = rscript()
     if not r:
@@ -247,16 +252,18 @@ def prepare_example() -> Path:
 
 
 def example_spec() -> dict:
+    """Real patients, nothing planted: splice-junction counts of 12 individuals from Kremer et al. 2017 (shipped with
+    FRASER), two of them diagnosed with a TIMMDC1 or an MCOLN1 splice defect (rare/scripts/make_example_data.R)."""
     d = prepare_example()
     info = inspect_folder(d)
-    truth = json.loads((d / "truth.json").read_text()) if (d / "truth.json").exists() else {}
-    return {"folder": str(d), "folder_label": "Example: fibroblast cohort (Kremer et al. 2017) with planted findings",
-            **info, "candidate_genes": ["TIMMDC1"], "min_cohort": 10,
-            "title": "Example: three patients against a 119-sample cohort",
-            "description": ("Fibroblast RNA-seq of 119 people (Kremer et al. 2017). Three are patients: for the first, gene "
-                            f"{truth.get('GX', 'GX')} was made ~20x lower and expressed from one copy, with a rare variant in it; for "
-                            f"the second, {truth.get('GY', 'GY')} ~6x higher. The splicing data are real: the first two patients "
-                            "have a known TIMMDC1 defect, the third a known MCOLN1 defect.")}
+    return {"folder": str(d), "folder_label": "Example: real patients from Kremer et al. 2017 (splicing)",
+            **info, "candidate_genes": [], "min_cohort": 10,
+            "title": "Example: two patients with known splice defects",
+            "description": ("Real fibroblast RNA-seq from Kremer et al. 2017 (Nat Commun), the subset shipped with the FRASER package: "
+                            "splice-junction counts of 12 people around the genes TIMMDC1 and MCOLN1. sample1 and sample3 are patients "
+                            "the study diagnosed with a splice defect (TIMMDC1 and MCOLN1); the analysis is not told which. The other ten "
+                            "are the reference cohort, smaller than the 50 recommended. Nothing is planted. These public data have only "
+                            "splicing, so expression outliers, one-copy expression and variants are not part of this example.")}
 
 
 # ---- Setup assistant ------------------------------------------------------------------------------------------
