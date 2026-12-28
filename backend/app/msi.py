@@ -198,58 +198,69 @@ def inspect_folder(path: Path) -> dict:
             "missing_ibd": [f["name"] for f in files if not f["ibd"]]}
 
 
-# ---- The example -------------------------------------------------------------------------------------------
+# ---- The example: the lab's own data on this server ------------------------------------------------------
+# Real MALDI-MSI data are large and often unpublished, so the example is not downloaded or made up: it is a folder on
+# the server ($MSI_EXAMPLE_DIR, default $COPILOT_HOME/examples/msi, usually a link to a study's folder) with the imzML
+# files, a sample_sheet.csv (sample_id, group, section, imzml_<mode> ...) and an optional example.yaml (title,
+# description, species, tissue, matrix, pixel_size_um, plane, control, case, internal_standards). It never leaves the
+# server and is never part of a code bank.
 def example_dir() -> Path:
-    return root() / "example"
+    return Path(os.environ.get("MSI_EXAMPLE_DIR") or home() / "examples" / "msi")
+
+
+def _example_meta(d: Path) -> dict:
+    p = d / "example.yaml"
+    if not p.exists():
+        return {}
+    import yaml
+    try:
+        return yaml.safe_load(p.read_text()) or {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def example_status() -> dict:
     d = example_dir()
-    return {"ready": (d / "sample_sheet.csv").exists(), "brain": (d / ".brain").exists()}
+    ready = (d / "sample_sheet.csv").exists()
+    meta = _example_meta(d) if ready else {}
+    return {"ready": ready, "title": meta.get("title") if ready else None,
+            "brain": ready and str(meta.get("tissue", "")).lower() == "brain",
+            "why": None if ready else (f"No example data on this server: link a study's folder (imzML files and a sample_sheet.csv) "
+                                       f"to {d}.")}
 
 
 def prepare_example() -> Path:
-    """Synthetic mouse brain sections cut from the Allen atlas (needs the atlas cached), else simple synthetic tissue."""
-    d = example_dir()
-    if (d / "sample_sheet.csv").exists():
-        return d
-    py = python()
-    if not py:
-        raise MsiError(status()["why"] or "The spatial lipidomics code bank is not installed.")
-    tmp = d.with_name("example.tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    brain = references()["allen_atlas"]
-    cmd = [py, str(codebank_dir() / "scripts" / "make_synthetic.py"), "--out", str(tmp), "--modes", "negative,positive"]
-    if brain:
-        cmd += ["--brain", "--cache_dir", str(cache_dir())]
-    p = subprocess.run(cmd, cwd=codebank_dir(), capture_output=True, text=True, timeout=1800)
-    if p.returncode != 0:
-        raise MsiError("Could not make the example data: " + (p.stderr or p.stdout).strip().splitlines()[-1][:300])
-    if brain:
-        (tmp / ".brain").write_text("")
-    shutil.rmtree(d, ignore_errors=True)
-    tmp.rename(d)
-    return d
+    st = example_status()
+    if not st["ready"]:
+        raise MsiError(st["why"])
+    return example_dir()
 
 
 def example_spec() -> dict:
-    """The example's folder and its ready-made setup (the chat still explains it)."""
+    """The example folder and its setup, from its sample_sheet.csv and example.yaml (the chat still explains it)."""
     d = prepare_example()
     info = inspect_folder(d)
+    meta = _example_meta(d)
     df = pd.read_csv(d / "sample_sheet.csv", dtype=str, keep_default_na=False)
-    rows = [{"sample_id": r["sample_id"], "group": r["group"], "slide": slide_key(Path(r.get("imzml_negative") or r.get("imzml_positive")).name),
-             "section": int(r["section"])} for r in df.to_dict("records")]
-    brain = example_status()["brain"]
-    return {"folder": str(d), "folder_label": "Example: synthetic mouse brain sections" if brain else "Example: synthetic tissue sections",
-            "files": info["files"], "rows": rows, "control": "control", "case": "case",
-            "species": "mouse" if brain else "", "tissue": "brain" if brain else "", "matrix": "DAN",
-            "matrix_by_mode": {}, "internal_standards": "none",
-            "pixel_size_um": 100.0 if brain else 50.0,
-            "title": "Example: case vs control" + (" (mouse brain)" if brain else ""),
-            "description": ("Synthetic MALDI-MSI data: 8 coronal mouse brain sections (4 control, 4 case), two per slide, negative "
-                            "and positive ion mode. Planted in case: ceramide x2, BMP/PG x1.8, HexCer x1.6, and a sulfatide "
-                            "down only in white matter.") if brain else
-                           "Synthetic MALDI-MSI data: 8 sections (4 control, 4 case), two per slide, negative and positive mode."}
+    img = [c for c in df.columns if c.startswith("imzml_")]
+    rows = []
+    for r in df.to_dict("records"):
+        f = next((r[c] for c in img if r.get(c)), "")
+        if f:
+            rows.append({"sample_id": r["sample_id"], "group": r["group"], "slide": slide_key(Path(f).name), "section": int(r.get("section") or 1)})
+    groups = list(dict.fromkeys(r["group"] for r in rows))
+    ref = next((g for g in groups if g.lower() in ("control", "wt", "wild type", "wildtype", "ctrl")), groups[0] if groups else "")
+    first = lambda col: (df[col].iloc[0] if col in df.columns and len(df) else "")   # noqa: E731
+    return {"folder": str(d), "folder_label": meta.get("label") or f"Example: {meta.get('title') or d.name}",
+            "files": info["files"], "rows": rows,
+            "control": meta.get("control") or ref, "case": meta.get("case") or next((g for g in groups if g != ref), ""),
+            "species": meta.get("species") or first("species"), "tissue": meta.get("tissue") or first("tissue"),
+            "matrix": meta.get("matrix") or "", "matrix_by_mode": meta.get("matrix_by_mode") or {},
+            "internal_standards": meta.get("internal_standards") or "none",
+            "pixel_size_um": float(meta["pixel_size_um"]) if meta.get("pixel_size_um") else None,
+            "plane": meta.get("plane") or "auto",
+            "title": meta.get("title") or "Example",
+            "description": meta.get("description") or f"{len(rows)} sections from {len(info['files'])} imzML files ({', '.join(groups)})."}
 
 
 # ---- Setup assistant -----------------------------------------------------------------------------------------
