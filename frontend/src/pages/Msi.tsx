@@ -160,8 +160,10 @@ export default function Msi() {
           (imaging files are too large to upload through the browser). A slide can hold several sections.</p>
         <div className="hero-actions">
           <button type="button" onClick={() => setPicking(true)} disabled={busy !== null || !status?.available}>Choose the folder on the server</button>
-          <button type="button" className="secondary" onClick={tryExample} disabled={busy !== null || !status?.available}>
-            {busy === "example" ? <><span className="spinner" /> Preparing the example…</> : `Try the example${status?.example.brain || status?.references.allen_atlas ? " (mouse brain)" : ""}`}</button>
+          <button type="button" className="secondary" onClick={tryExample} disabled={busy !== null || !status?.available || !status?.example.ready}
+            title={status?.example.ready ? undefined : status?.example.why ?? undefined}>
+            {busy === "example" ? <><span className="spinner" /> Preparing the example…</>
+              : status?.example.ready ? `Try the example${status.example.title ? ` (${status.example.title})` : ""}` : "No example data on this server"}</button>
           {busy === "inspect" && <span className="muted small"><span className="spinner" /> Reading the files…</span>}
         </div>
         {picking && <ServerPicker mode="folder" accept={[]} onClose={() => setPicking(false)} onPick={(t) => { setPicking(false); if (t[0]) chooseFolder(t[0]); }} />}
