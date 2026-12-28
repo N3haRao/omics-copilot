@@ -169,6 +169,34 @@ def test_old_codebank_warns_about_internal_standards(tmp_path, monkeypatch):
     assert any("older than 0.3.0" in l["text"] and l["status"] == "warn" for l in c["lines"])
 
 
+def test_example_is_the_labs_folder_on_the_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    monkeypatch.delenv("MSI_EXAMPLE_DIR", raising=False)
+    st = msi.example_status()
+    assert not st["ready"] and "examples/msi" in st["why"]
+    with pytest.raises(msi.MsiError, match="No example data"):
+        msi.example_spec()
+    study = fake_folder(tmp_path / "data" / "incoming" / "cln3", slides=("slide_i", "slide_j"))
+    (study / "sample_sheet.csv").write_text(
+        "sample_id,group,slide,section,species,tissue,imzml_negative,imzml_positive\n"
+        "cKO-421,Control,I,1,mouse,brain,slide_i_lip_neg.imzML,slide_i_lip_pos.imzML\n"
+        "cKO-422,Control,I,2,mouse,brain,slide_i_lip_neg.imzML,slide_i_lip_pos.imzML\n"
+        "cKO-423,Knockout,J,1,mouse,brain,slide_j_lip_neg.imzML,slide_j_lip_pos.imzML\n"
+        "cKO-424,Control,J,2,mouse,brain,slide_j_lip_neg.imzML,slide_j_lip_pos.imzML\n")
+    (study / "example.yaml").write_text("title: CLN3 mouse brain\nmatrix: DAN\npixel_size_um: 50\nplane: coronal\n"
+                                        "description: Coronal sections of CLN3 knockout and control mice.\n")
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples" / "msi").symlink_to(study)          # the study's folder, linked as the example
+    st = msi.example_status()
+    assert st["ready"] and st["title"] == "CLN3 mouse brain"
+    ex = msi.example_spec()
+    assert ex["control"] == "Control" and ex["case"] == "Knockout" and ex["species"] == "mouse" and ex["tissue"] == "brain"
+    assert ex["matrix"] == "DAN" and ex["pixel_size_um"] == 50.0 and ex["plane"] == "coronal"
+    assert [(r["sample_id"], r["slide"], r["section"]) for r in ex["rows"]] == [
+        ("cKO-421", "slide_i", 1), ("cKO-422", "slide_i", 2), ("cKO-423", "slide_j", 1), ("cKO-424", "slide_j", 2)]
+    assert len(ex["files"]) == 4 and msi.check(ex)["lines"]
+
+
 def test_files_without_ion_mode(tmp_path):
     """Exporters that leave out the polarity: the mode is 'unknown' until the user (or the assistant) says it."""
     d = fake_folder(tmp_path / "data", slides=("M1_S3_MALDI-2_Recal", "M2_S3_MALDI-2_Recal", "M1_S4_MALDI"),
