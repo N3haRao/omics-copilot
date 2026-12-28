@@ -79,8 +79,8 @@ function Progress({ ov, onCancel }: { ov: WgbsOverview; onCancel: () => void }) 
       {running && (
         <div className="row"><strong>{Math.round((done / Math.max(todo.length, 1)) * 100)}%</strong>
           <span className="muted small">The page updates by itself. {ov.job.input_kind === "fastq"
-            ? "Aligning whole-genome reads takes hours per sample; the example takes about 2 minutes."
-            : "Reading the call files takes a few minutes per sample for a whole genome; then the comparison 10-30 minutes."}</span>
+            ? "Aligning whole-genome reads takes hours per sample."
+            : "Reading the call files takes a few minutes per sample for a whole genome; then the comparison 10-30 minutes. The example takes about 10 minutes."}</span>
           <span className="spacer" /><button className="secondary" onClick={onCancel}>Cancel</button></div>)}
       <ul className="progress-list">
         {ov.progress.map((s) => (
