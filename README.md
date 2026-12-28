@@ -223,9 +223,11 @@ with OUTRIDER and FRASER. The site writes a sample sheet and a config, runs `rar
 1. **Your data:** a folder on the server with a gene counts table (genes x samples) for the patient(s) and a reference
    cohort of the same tissue and protocol (ideally 50 or more samples), and optionally a GTF, FRASER/DROP junction and
    splice-site counts (or BAM files), per-sample allele counts (GATK ASEReadCounter), VCFs and a sample sheet. The page
-   recognises each file from its contents and lists what each is used for (editable). **Try the example**: the Kremer
-   et al. 2017 fibroblast cohort (119 samples) with planted expression and one-copy findings and real TIMMDC1 / MCOLN1
-   splicing defects, made once with the code bank's `rare/scripts/make_example_data.R`.
+   recognises each file from its contents and lists what each is used for (editable). **Try the example**: real patients,
+   nothing planted: splice counts of 12 people from Kremer et al. 2017 (the FRASER package's subset), two of them
+   diagnosed in the study with a TIMMDC1 or an MCOLN1 splice defect (made once with the code bank's
+   `rare/scripts/make_example_data.R`, v0.10.1+). The analysis finds MCOLN1 for one; TIMMDC1 ranks first for the other
+   but is not significant with a 10-person cohort.
 2. **Tell PoleStarAI about the patient** in the chat: who is the patient, relatives in the data, suspected genes. The
    setup assistant (`/api/rare/assist`) sets roles, families and the gene panel; it uses only sample IDs that exist and
    only genes the user names.
@@ -249,9 +251,9 @@ each; or set `WGBS_GENOMES`); each genome's Bismark index is built once, in `$CO
 1. **Your data:** a folder on the server with either the reads (FASTQ, paired by `_R1`/`_R2` or `_1`/`_2`) or one
    methylation call file per sample (Bismark cytosine reports or `.cov`, allc files as on GEO), and optionally the genome
    (FASTA), a GTF and a sample sheet. Files can be links to data elsewhere on the server. The page recognises each file
-   from its contents, pairs the reads and shortens long GEO file names into sample IDs. **Try the example**: simulated
-   bisulfite reads of 3 + 3 samples with planted regions and gene-body mCA (made with the code bank's
-   `scripts/make_synthetic.R`; about 2 minutes, through Bismark).
+   from its contents, pairs the reads and shortens long GEO file names into sample IDs. **Try the example**: real mouse frontal cortex WGBS
+   (Lister et al. 2013, GEO GSE47966; NeuN+ neurons vs NeuN- glia, chromosome 19), downloaded once from GEO and UCSC
+   by the code bank's `scripts/make_example_data.R` (~520 MB; about 10 minutes to run).
 2. **Tell PoleStarAI about the samples** in the chat: which samples are in which group, the reference group, the genome,
    and options (only some chromosomes; non-directional libraries; keep duplicates for RRBS). The setup assistant
    (`/api/wgbs/assist`) uses only sample IDs, groups and genomes that exist.
@@ -273,8 +275,11 @@ atlas). The site never imports the code bank: it writes a sample sheet and a par
 and reads the run folder.
 
 1. **Your images:** a folder on the server with one `.imzML` + `.ibd` pair per slide and ion mode (imaging data is too
-   big for the browser), or **Try the example** (synthetic mouse brain sections cut from the Allen atlas, with planted
-   changes; made once with the code bank's `make_synthetic.py`). The page lists the files with their ion mode and slide
+   big for the browser), or **Try the example**: the lab's own data on the server. Real
+   imaging data are large and often unpublished, so the example is a folder on the server, never part of a code bank:
+   link a study's folder (imzML files and a `sample_sheet.csv`) to `$COPILOT_HOME/examples/msi` (or set
+   `MSI_EXAMPLE_DIR`), with an optional `example.yaml` (title, description, species, tissue, matrix, pixel_size_um,
+   plane, control, case). Without one, the button says there is no example data on this server. The page lists the files with their ion mode and slide
    (read from the file headers and names; editable). A sample sheet in the folder is used as a starting point.
 2. **Tell PoleStarAI about the experiment** in the chat: which section is which sample and group (sections are counted
    along the slide, top to bottom), species, tissue and matrix. The setup assistant (`/api/msi/assist`, either model)
