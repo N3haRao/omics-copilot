@@ -776,7 +776,7 @@ export const compareFileUrl = (id: string, path: string, download = false) =>
 
 // ---- Spatial lipidomics (MALDI-MSI) ----------------------------------------------------------------------------
 export interface MsiStatus { available: boolean; why: string | null; version: string | null; references: Record<string, boolean>;
-  example: { ready: boolean; brain: boolean }; matrices: string[];
+  example: { ready: boolean; brain: boolean; title: string | null; why: string | null }; matrices: string[];
   internal_standards?: { id: string; label: string }[]; steps: { name: string; text: string }[] }
 export interface MsiFile { rel: string; name: string; ibd: boolean; size_gb: number; polarity: string | null; n_spectra: number | null;
   pixel_size_um: number | null; mode: string; slide: string }
