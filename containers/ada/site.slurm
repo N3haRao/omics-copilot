@@ -44,7 +44,13 @@ mkdir -p "$COPILOT_HOME/data" "$COPILOT_HOME/models" "$COPILOT_HOME/tmp"
 chmod 700 "$COPILOT_HOME/data"
 
 free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-PORT=$(free_port)
+# SITE_PORT: always the same port (others' tunnels keep working after a restart); a random free one if unset or taken
+if [ -n "${SITE_PORT:-}" ] && python3 -c "import socket, sys; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', int(sys.argv[1])))" "$SITE_PORT" 2>/dev/null; then
+  PORT=$SITE_PORT
+else
+  [ -n "${SITE_PORT:-}" ] && echo "NOTE: port $SITE_PORT is in use; the site takes another one this time." >&2
+  PORT=$(free_port)
+fi
 NV=""; command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && NV="--nv"
 # the site's model: Qwen3 30B on a GPU with 20 GB or more (fuji's A30: 24 GB), else qwen3:8b (CPU, small GPUs)
 GPU_MB=0
