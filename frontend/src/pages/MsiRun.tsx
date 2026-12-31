@@ -5,6 +5,7 @@ import { useCopilot, useOpenCopilot, type DockMessage } from "../components/Copi
 import { ExplainButton, VizCard } from "../components/FigureCard";
 import { useExplainFigure } from "../components/Copilot";
 import MsiImageGrid from "../components/MsiImages";
+import AiAnalyses from "../components/AiAnalyses";
 import { useSort } from "../components/SortTable";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
 import { fmtTime } from "../format";
@@ -13,7 +14,7 @@ import { fmtTime } from "../format";
 // chat on the right. Every chart is interactive (hover for names and numbers); the publication figures (PNG + PDF),
 // tables and Excel workbook are under "Figures & downloads".
 
-type Tab = "overview" | "results" | "ions" | "regions" | "classes" | "files";
+type Tab = "overview" | "results" | "ions" | "regions" | "classes" | "files" | "ai";
 const GROUP_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7"];
 const fmt = (v: number | null | undefined, d = 3) => (v === null || v === undefined || !Number.isFinite(v) ? "–"
   : Math.abs(v) < 1e-3 && v !== 0 ? v.toExponential(1) : Number(v.toPrecision(d)).toLocaleString());
@@ -67,13 +68,17 @@ export default function MsiRun() {
           </div>
           <Tabs<Tab> active={tab} onChange={setTab} tabs={[
             { id: "overview", label: "Overview" }, { id: "results", label: "What changed" }, { id: "ions", label: "Ion images" },
-            { id: "regions", label: "Regions" }, { id: "classes", label: "Lipid classes" }, { id: "files", label: "Figures & downloads" }]} />
+            { id: "regions", label: "Regions" }, { id: "classes", label: "Lipid classes" }, { id: "files", label: "Figures & downloads" },
+            ...((job.extra_analyses ?? []).length ? [{ id: "ai" as Tab, label: "Extra analyses by AI" }] : [])]} />
+          {job.design_review && tab === "overview" && (
+            <p className="small"><strong>Design review:</strong> {job.design_review.applied.length ? job.design_review.applied.join("; ") : "no changes"}.</p>)}
           {tab === "overview" && <Overview ov={ov} m={m} groupColors={groupColors} onTab={setTab} />}
           {tab === "results" && m && <Results jobId={jobId} m={m} onIon={(id) => { setIonPick(id); setTab("ions"); }} control={job.control!} kase={job.case!} />}
           {tab === "ions" && m && <Ions jobId={jobId} mode={m.mode} pick={ionPick} groupColors={groupColors} />}
           {tab === "regions" && m && <Regions jobId={jobId} m={m} groupColors={groupColors} />}
           {tab === "classes" && m && <Classes jobId={jobId} m={m} />}
           {tab === "files" && <Files jobId={jobId} ov={ov} />}
+          {tab === "ai" && <AiAnalyses jobId={jobId} />}
         </>
       )}
     </>
