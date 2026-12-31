@@ -108,8 +108,141 @@ def status() -> dict:
     elif not r:
         why = "The single-cell R is not installed on this server: run codebank/scrna/install/install_scrna.sh."
     return {"available": why is None, "why": why, "rscript": r, "references": REFERENCES,
+            "python": bool(scrna_python()), "star": bool(star_path()), "genomes": genomes(),
+            "v011": _codebank_has_reads(),
             "settings": {k: (list(v[1]) if isinstance(v[1], tuple) else [v[1], v[2]]) for k, v in SETTINGS.items()},
             "steps": [{"name": s["name"], "description": s.get("description", "")} for s in (module or {}).get("steps") or []]}
+
+
+# ---- Code bank v0.11.0: raw reads, other omics -------------------------------------------------------------------------
+FASTQ_RE = re.compile(r"^(.*?)(?:_S[0-9]+)?(?:_L[0-9]{3})?_(R[12]|I[12])(?:_[0-9]{3})?\.f(?:ast)?q(?:\.gz)?$")
+
+
+def _codebank_has_reads() -> bool:
+    """The installed code bank can start from FASTQ and has steps 11-15 (v0.11.0+)."""
+    try:
+        return codebank.path("scrna", "scripts", "SC00_reads.R").exists()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def scrna_python() -> str | None:
+    """The single-cell Python (scVelo, LIANA, mofapy2), as the code bank looks for it."""
+    for c in (os.environ.get("SCRNA_PYTHON"), str(Path(os.environ.get("COPILOT_HOME", "")) / "envs" / "scpy" / "bin" / "python")
+              if os.environ.get("COPILOT_HOME") else None):
+        if c and Path(c).exists():
+            return c
+    return None
+
+
+def star_path() -> str | None:
+    """STAR next to the single-cell R (the scrna environment holds it), else on the PATH."""
+    r = rscript()
+    if r:
+        p = Path(r).resolve().parent / "STAR"
+        if p.exists():
+            return str(p)
+    return shutil.which("STAR")
+
+
+def genomes() -> list[dict]:
+    """The genomes the bulk FASTQ workflow keeps on this server (GENCODE, downloaded once): reused for single-cell reads."""
+    from . import fastq
+    out = []
+    for sp in fastq.REFERENCES:
+        try:
+            st = fastq.reference_status(sp)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append({"species": sp, "label": st["label"], "ready": bool(st["files"].get("genome_fasta") and st["files"].get("gtf")),
+                    "downloading": (st.get("download") or {}).get("status") == "running"})
+    return out
+
+
+def genome_files(species: str) -> dict:
+    """genome_fasta, gtf and (when its format suits this STAR) the existing STAR index of a species."""
+    from . import fastq
+    p = fastq._ref_paths(species)
+    out = {"genome_fasta": p["genome_fasta"], "gtf": p["gtf"], "star_index": None}
+    gp = p["star_index"] / "genomeParameters.txt"
+    if (p["star_index"] / "SA").exists() and gp.exists() and "versionGenome\t2.7.4a" in gp.read_text():
+        out["star_index"] = p["star_index"]
+    return out
+
+
+def fastq_samples(path: Path) -> list[dict]:
+    """Samples from FASTQ file names (as the code bank's SC00): <sample>_S1_L001_R1_001.fastq.gz, or one folder per sample."""
+    found: dict[str, dict] = {}
+    for f in sorted(list(path.glob("*.f*q*")) + list(path.glob("*/*.f*q*"))):
+        m = FASTQ_RE.match(f.name)
+        if not m or m.group(2) not in ("R1", "R2"):
+            continue
+        sample = f.parent.name if f.parent != path else m.group(1)
+        e = found.setdefault(sample, {"sample": sample, "format": "fastq", "cells": None, "R1": 0, "R2": 0, "size_gb": 0.0})
+        e[m.group(2)] += 1
+        e["size_gb"] += f.stat().st_size / 1e9
+    for e in found.values():
+        e["lanes"] = e["R1"]
+        e["size_gb"] = round(e["size_gb"], 2)
+    return list(found.values())
+
+
+def _table_header(p: Path) -> list[str]:
+    opener = gzip.open if p.name.endswith(".gz") else open
+    with opener(p, "rt", errors="replace") as f:
+        first = f.readline()
+    sep = "\t" if first.count("\t") > first.count(",") else ","
+    return [c.strip().strip('"') for c in first.rstrip("\n").split(sep)]
+
+
+def other_omics(spec: dict, samples: list[str]) -> tuple[dict, list[dict]]:
+    """The optional inputs of step 15: bulk counts (+ their sample table) and extra layers. Returns (config, check lines)."""
+    cfg, lines = {}, []
+
+    def pick(tok):
+        try:
+            return server_files.resolve(tok)
+        except server_files.PickError as e:
+            raise ScError(str(e))
+    if spec.get("bulk_server"):
+        try:
+            bp = pick(spec["bulk_server"])
+            head = _table_header(bp)
+            if not bp.is_file() or len(head) < 3:
+                raise ScError("The bulk counts table needs genes in rows and one column per bulk sample.")
+            cfg["bulk_counts_file"] = str(bp)
+            lines.append({"status": "pass", "text": f"bulk RNA-seq: {len(head) - 1} samples in {bp.name}; their cell-type shares are "
+                                                    "estimated from this study's cell types"})
+            if spec.get("bulk_samples_server"):
+                sp_ = pick(spec["bulk_samples_server"])
+                cols = _table_header(sp_)
+                cond = _clean(spec.get("bulk_condition")) or (cols[1] if len(cols) > 1 else "")
+                if cond not in cols:
+                    lines.append({"status": "fail", "text": f"The bulk sample table has no column '{cond}' (it has: {', '.join(cols)})."})
+                else:
+                    cfg.update(bulk_metadata_file=str(sp_), bulk_condition=cond)
+                    lines.append({"status": "pass", "text": f"bulk groups from the column '{cond}': their shares are compared"})
+        except ScError as e:
+            lines.append({"status": "fail", "text": f"Bulk counts: {e}"})
+    layers = []
+    for tok in spec.get("extra_layers_server") or []:
+        try:
+            lp = pick(tok)
+            cols = _table_header(lp)[1:]
+            hit = [c for c in cols if c in samples]
+            if not hit:
+                lines.append({"status": "fail", "text": f"{lp.name}: no column is named like a sample ({', '.join(samples[:3])} ...). "
+                                                        "Features in rows, one column per sample."})
+                continue
+            layers.append(str(lp))
+            miss = [n for n in samples if n not in cols]
+            lines.append({"status": "pass" if not miss else "note",
+                          "text": f"extra layer {lp.name}: {len(hit)} of {len(samples)} samples" + (f" (missing: {', '.join(miss[:4])})" if miss else "")})
+        except ScError as e:
+            lines.append({"status": "fail", "text": f"Extra layer: {e}"})
+    if layers:
+        cfg["extra_layers"] = layers
+    return cfg, lines
 
 
 # ---- Inputs -------------------------------------------------------------------------------------------
@@ -153,8 +286,19 @@ def inspect_folder(path: Path) -> dict:
             continue
         samples.append({"sample": e.stem if e.is_file() else e.name, "format": src["type"], "cells": _n_cells(src)})
     if not samples:
+        fq = fastq_samples(path)
+        if fq:
+            if not _codebank_has_reads():
+                raise ScError("This folder holds FASTQ files. Starting from raw reads needs code bank v0.11.0 or later "
+                              "(installed: " + str(codebank.version_info().get("version", "?")) + "). Use Cell Ranger / STARsolo output meanwhile.")
+            bad = [e["sample"] for e in fq if e["R1"] != e["R2"]]
+            if bad:
+                raise ScError("These samples do not have an R2 file for every R1 file: " + ", ".join(bad[:5]))
+            return {"kind": "fastq", "path": str(path), "samples": fq, "skipped": [], "columns": {}}
+    if not samples:
         raise ScError("No 10x sample found in this folder. It needs one folder per sample (with matrix.mtx(.gz), features.tsv(.gz) "
-                      "and barcodes.tsv(.gz), or filtered_feature_bc_matrix.h5), or one .h5 file per sample.")
+                      "and barcodes.tsv(.gz), or filtered_feature_bc_matrix.h5), one .h5 file per sample, or FASTQ files "
+                      "(<sample>_S1_L001_R1_001.fastq.gz and _R2_).")
     return {"kind": "tenx", "path": str(path), "samples": samples, "skipped": skipped, "columns": {}}
 
 
@@ -539,6 +683,39 @@ def check(spec: dict) -> dict:
                 add("fail", "No donor has samples in both groups, so donor and group cannot be told apart. Leave the donors empty.")
             else:
                 add("pass", f"paired design: {len(in_both)} donor(s) with samples in both groups; donor is in the model")
+    if info["kind"] == "fastq":
+        add("pass", f"raw reads: {sum(e['lanes'] for e in info['samples'])} lane(s), {sum(e['size_gb'] for e in info['samples']):.1f} GB; "
+                    "STARsolo maps and counts them first (chemistry from the read length, cells called as Cell Ranger does)")
+        sp = spec.get("organism")
+        g = {x["species"]: x for x in genomes()}
+        if sp not in g:
+            add("fail", "Choose the species (human or mouse): the reads are mapped to its genome.")
+        elif not g[sp]["ready"]:
+            add("fail", f"The {g[sp]['label']} genome is not on this server yet" + (" (downloading now)." if g[sp]["downloading"]
+                else ": download it once (button next to the species); it is shared with the bulk FASTQ workflow."))
+        else:
+            gf = genome_files(sp)
+            add("pass", f"genome: {g[sp]['label']}" + ("; its STAR index is reused" if gf["star_index"] else
+                "; a STAR index is built the first time (about an hour, ~32 GB of memory), then kept"))
+        if not star_path():
+            add("fail", "STAR is not installed with the single-cell R: run codebank/scrna/install/install_scrna.sh again (v0.11.0 adds it).")
+        if spec.get("assay") == "nuclei":
+            add("pass", "single nuclei: intronic reads are counted too")
+    if _codebank_has_reads():
+        if not scrna_python():
+            add("note", "The single-cell Python (scVelo, LIANA, MOFA2) is not installed: velocity, cell-cell communication and "
+                        "multi-omics factors will be skipped (codebank/scrna/install/install_scrna.sh adds it).")
+        if info["kind"] == "fastq":
+            add("pass", "also from the reads: RNA velocity, splicing and poly(A) site usage per cell type")
+        else:
+            add("note", "RNA velocity, splicing and poly(A) sites need the raw reads (FASTQ); from count matrices they are skipped.")
+        _, oo = other_omics(spec, names)
+        lines.extend(oo)
+        if len(names) >= 6 and scrna_python():
+            add("pass", "multi-omics factors (MOFA2) across cell types" + (", composition and the extra layers" if spec.get("extra_layers_server") else
+                        " and composition") + f" of the {len(names)} samples")
+    elif spec.get("bulk_server") or spec.get("extra_layers_server"):
+        add("fail", "Bulk RNA-seq and extra layers need code bank v0.11.0 or later.")
     ann = spec.get("annotation_reference") or "auto"
     if ann not in REFERENCES:
         add("fail", f"Unknown cell-type reference '{ann}'.")
@@ -608,8 +785,21 @@ class ScManager:
             cfg["organism"] = spec["organism"]
         if info["kind"] == "rds":
             cfg.update(input_rds=str(path), sample_column=spec["sample_column"])
+        elif info["kind"] == "fastq":
+            gf = genome_files(spec["organism"])
+            cfg.update(fastq_dir=str(path), genome_fasta=str(gf["genome_fasta"]), gtf=str(gf["gtf"]),
+                       assay="nuclei" if spec.get("assay") == "nuclei" else "cells",
+                       threads=max(2, min(16, (os.cpu_count() or 4) - 1)))
+            if gf["star_index"]:
+                cfg["star_index"] = str(gf["star_index"])
         else:
             cfg["input_dir"] = str(path)
+        if _codebank_has_reads():
+            oo, _ = other_omics(spec, names)
+            cfg.update(oo)
+            py = scrna_python()
+            if py:
+                cfg["scrna_python"] = py
         import yaml
         (d / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
         job = {"id": job_id, "kind": "scrna", "status": "queued", "created": _now(), "started": None, "finished": None, "error": None,
@@ -617,6 +807,7 @@ class ScManager:
                "description": spec.get("description") or "", "input": {"kind": info["kind"], "path": str(path), "server": spec.get("server"),
                                                                         "upload_id": spec.get("upload_id"), "sample_column": spec.get("sample_column")},
                "samples": names, "groups": groups, "donors": donors if has_donor else {}, "config": cfg,
+               "assay": cfg.get("assay"), "other_omics": {k: cfg[k] for k in ("bulk_counts_file", "bulk_metadata_file", "extra_layers") if k in cfg},
                "setup_origin": spec.get("setup_origin"), "transcript": spec.get("transcript") or [], "codebank": codebank.version_info()}
         self._save(job)
         self._pool.submit(self._run, job_id)
@@ -689,6 +880,16 @@ FIGURES = [
     ("SC02_cell_qc/qc_scatter.png", "UMIs vs genes", "Each cell, coloured by % mitochondrial UMIs."),
     ("SC03_doublets/doublet_rates.png", "Doublets", "Doublets called per sample (bar) and the rate expected from the number of cells (line)."),
     ("SC04_normalise_integrate/pca_elbow.png", "PCA", "Variance per component; the dashed line marks the components used."),
+    # code bank v0.11.0 (shown when the run made them)
+    ("SC11_velocity/velocity_stream_cell_types.png", "RNA velocity", "Arrows: where cells are heading, from spliced vs unspliced RNA (scVelo), on the same UMAP. Streamlines stay an image; the pseudotime map below is interactive."),
+    ("SC11_velocity/velocity_pseudotime.png", "Velocity pseudotime", "Each cell's position along the velocity arrows (early = dark, late = bright)."),
+    ("SC12_communication/top_interactions.png", "Cell-cell communication", "Strongest ligand -> receptor interactions per group (LIANA consensus). Predictions from expression."),
+    ("SC12_communication/interaction_changes.png", "Communication changes", "Interactions whose strength changes most between the groups (strength per sample, samples as replicates)."),
+    ("SC13_splicing/junctions_per_cell_type.png", "Splicing per cell type", "Genes tested and genes with a change in junction usage, per cell type."),
+    ("SC14_polya_sites/apa_proximal_shift.png", "Poly(A) sites", "Change in the share of each gene's proximal poly(A) site; > 0 = shorter 3' ends in the compared group."),
+    ("SC15_integration/deconvolution.png", "Bulk deconvolution", "Estimated share of each cell type in each bulk RNA-seq sample, from this study's cell types."),
+    ("SC15_integration/mofa_variance.png", "Multi-omics factors", "MOFA2: % of each layer's variance explained by each factor."),
+    ("SC15_integration/mofa_factors.png", "Samples on the factors", "Samples on the first two MOFA2 factors, coloured by group."),
 ]
 TABLES = [
     ("SC09_pseudobulk_de/pseudobulk_de_all.csv", "Pseudobulk DE, all cell types and genes"),
@@ -700,6 +901,14 @@ TABLES = [
     ("SC02_cell_qc/qc_per_sample.csv", "Cell QC per sample"),
     ("SC03_doublets/doublets_per_sample.csv", "Doublets per sample"),
     ("SC05_clusters/cells.csv.gz", "Every cell: sample, group, cluster, UMAP"),
+    # code bank v0.11.0 (listed when the run made them)
+    ("SC00_reads/reads_per_sample.csv", "Reads per sample (STARsolo): valid barcodes, mapping, cells"),
+    ("SC11_velocity/velocity_per_gene_and_cell_type.csv", "Velocity per gene and cell type"),
+    ("SC12_communication/interactions_differential.csv", "Cell-cell communication: changes between the groups"),
+    ("SC13_splicing/splicing_genes_all.csv", "Splicing per cell type, all genes tested"),
+    ("SC14_polya_sites/apa_genes_all.csv", "Poly(A) site usage per cell type"),
+    ("SC15_integration/deconvolution_proportions.csv", "Bulk deconvolution: cell shares"),
+    ("SC15_integration/mofa_variance_explained.csv", "MOFA2 variance explained"),
 ]
 SERVABLE = {".png", ".csv", ".gz", ".md", ".json", ".txt", ".log"}
 
@@ -773,6 +982,7 @@ def overview(job_id: str) -> dict:
         figures=[{"path": p, "title": t, "caption": c} for p, t, c in FIGURES if (rd / p).exists()],
         tables=[{"path": p, "label": t} for p, t in TABLES if (rd / p).exists()],
         headline=headline(rd, job),
+        more=extra_results(rd).get("more_analyses") or {},
     )
     return out
 
@@ -868,6 +1078,8 @@ def seurat_object(job_id: str) -> Path:
 CHAT_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}},
                "required": ["answer"]}
 CHAT_PROMPT = """You answer questions about one finished single-cell RNA-seq analysis made with the lab's code bank (scrna module).
+"more_analyses" (when present) has RNA velocity, cell-cell communication, splicing, poly(A) sites and integration with
+other omics: say plainly when one did not run and why.
 You get a summary of the analysis's own results (JSON), lookups for what the question names, and the question.
 Answer in JSON: "answer" (plain prose, at most about 150 words, numbers from the results; say each fact once) and
 "files" (the result files the answer comes from).
@@ -929,6 +1141,8 @@ def chat_context(job_id: str, question: str = "") -> dict:
     }
     # lookups for what the question names
     rd = run_dir(_job_dir(job_id))
+    if rd:
+        ctx.update(extra_results(rd))
     rows = _csv(rd / "SC09_pseudobulk_de" / "pseudobulk_de_all.csv") if rd else []
     genes = {r["gene"].upper(): r["gene"] for r in rows}
     asked = []
@@ -956,11 +1170,66 @@ def chat_context(job_id: str, question: str = "") -> dict:
                  lambda c: [v.update(up=v["up"][:15], down=v["down"][:8]) for v in (c.get("cell_type_lookup") or {}).values()],
                  lambda c: [r.update(top_up=r["top_up"][:3], top_down=r["top_down"][:3]) for r in c["de_ranking"]],
                  lambda c: c.pop("cluster_markers", None),
+                 lambda c: [v.pop("top", None) for v in (c.get("more_analyses") or {}).values() if isinstance(v, dict)],
                  lambda c: c.update(gene_lookup=dict(list((c.get("gene_lookup") or {}).items())[:3])) if c.get("gene_lookup") else None):
         if len(json.dumps(ctx, default=str)) <= CHAT_BUDGET_CHARS:
             break
         trim(ctx)
     return ctx
+
+
+def extra_results(rd: Path) -> dict:
+    """Short summaries of the code bank v0.11.0 steps (velocity, communication, splicing, poly(A) sites, integration) for
+    the chat: what ran, what did not and why, and the top results with their numbers."""
+    out = {}
+    v = _json(rd / "SC11_velocity" / "velocity_summary.json")
+    if v:
+        out["velocity"] = ({"ran": False, "why": v.get("reason")} if not v.get("run") else
+                           {"ran": True, "method": v.get("method"), "unspliced_fraction": _r(v.get("unspliced_fraction")),
+                            "mean_confidence": _r(v.get("mean_confidence")), "flags": v.get("flags"),
+                            "note": "Velocity describes where cells are heading; it does not compare the groups."})
+    c = _json(rd / "SC12_communication" / "communication_summary.json")
+    if c:
+        if not c.get("run"):
+            out["communication"] = {"ran": False, "why": c.get("reason")}
+        else:
+            rows = _csv(rd / "SC12_communication" / "interactions_differential.csv")
+            top = [f"{r['source']} -> {r['target']}: {r['ligand_complex']}-{r['receptor_complex']} log2FC {_r(r.get('log2fc'))}, FDR {_r(r.get('fdr'))}"
+                   for r in rows[:8] if r.get("p") not in (None, "", "NA")]
+            out["communication"] = {"ran": True, "method": c.get("method"), "tested": c.get("interactions_tested"),
+                                    "significant": c.get("significant"), "up": c.get("up"), "down": c.get("down"), "top": top,
+                                    "note": "Predictions from expression, to test experimentally."}
+    sp = _json(rd / "SC13_splicing" / "splicing_summary.json")
+    if sp:
+        if not sp.get("run"):
+            out["splicing"] = {"ran": False, "why": sp.get("reason")}
+        else:
+            sig = [r for r in _csv(rd / "SC13_splicing" / "splicing_genes_significant.csv")][:10]
+            out["splicing"] = {"ran": True, "per_cell_type": {k: f"{x.get('n_significant')} of {x.get('genes_tested')} genes"
+                                                               for k, x in (sp.get("cell_types") or {}).items()},
+                               "top": [f"{r['gene']} in {r['cell_type']} (FDR {_r(r['FDR'])})" for r in sig], "limits": sp.get("limits")}
+    ap = _json(rd / "SC14_polya_sites" / "apa_summary.json")
+    if ap:
+        if not ap.get("run"):
+            out["polya_sites"] = {"ran": False, "why": ap.get("reason")}
+        else:
+            sig = [r for r in _csv(rd / "SC14_polya_sites" / "apa_genes_significant.csv")][:10]
+            out["polya_sites"] = {"ran": True, "sites_found": ap.get("sites_found"),
+                                  "per_cell_type": {k: f"{x.get('n_significant')} of {x.get('genes_tested')} genes ({x.get('shorter')} shorter, {x.get('longer')} longer 3' ends)"
+                                                    for k, x in (ap.get("cell_types") or {}).items()},
+                                  "top": [f"{r['gene']} in {r['cell_type']}: {r['direction']} (FDR {_r(r['FDR'])})" for r in sig]}
+    ig = _json(rd / "SC15_integration" / "integration_summary.json")
+    if ig:
+        d, m = ig.get("deconvolution") or {}, ig.get("mofa") or {}
+        out["integration"] = {
+            "bulk_deconvolution": ({"ran": False, "why": d.get("reason")} if not d.get("run") else
+                                   {"ran": True, "bulk_samples": d.get("bulk_samples"), "median_fit_r": _r(d.get("median_fit_r")),
+                                    "group_test": [f"{g['cell_type']}: {_r(g.get('mean_reference'))} -> {_r(g.get('mean_test'))} (FDR {_r(g.get('fdr'))})"
+                                                   for g in (d.get("group_test") or [])], "flags": d.get("flags")}),
+            "mofa": ({"ran": False, "why": m.get("reason")} if not m.get("run") else
+                     {"ran": True, "layers": list((m.get("layers") or {}).keys()), "factor_most_related_to_groups": m.get("factor_most_related_to_groups"),
+                      "note": m.get("note")})}
+    return {"more_analyses": out} if out else {}
 
 
 def ranking_sentence(ranking: list) -> str:
