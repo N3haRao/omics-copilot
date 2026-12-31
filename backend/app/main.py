@@ -1263,6 +1263,32 @@ def msi_check(spec: dict) -> dict:
     return msi.check(spec)
 
 
+@app.post("/api/msi/design-review")
+def msi_design_review(body: MsiAssist) -> dict:
+    """Facts and recommendations from code, the summary and extra-analysis ideas from the model (nothing is applied)."""
+    from . import design_review
+    return design_review.review("msi", body.spec, body.messages, copilot.llm_for(body.model))
+
+
+@app.get("/api/msi/jobs/{jid}/ai")
+def msi_ai(jid: str) -> dict:
+    return _ms(msi.ai_results, jid)
+
+
+@app.post("/api/msi/jobs/{jid}/ai/{aid}/run")
+def msi_ai_run(jid: str, aid: str) -> dict:
+    _ms(msi.start_ai, jid, aid)
+    return _ms(msi.ai_results, jid)
+
+
+@app.get("/api/msi/jobs/{jid}/ai/{aid}/files/{rel:path}")
+def msi_ai_file(jid: str, aid: str, rel: str, download: bool = False):
+    from . import ai_analyses
+    _ms(msi.msi_jobs.load, jid)
+    p = _ms(ai_analyses.safe_file, msi.root() / "jobs" / jid, aid, rel)
+    return FileResponse(p, filename=p.name if download else None, content_disposition_type="attachment" if download else "inline")
+
+
 def _msi_folder_ok(spec: dict) -> dict:
     """The folder must be the example or one the server allows (resolved again here, never trusted from the browser)."""
     if spec.get("folder") == str(msi.example_dir()):
