@@ -247,7 +247,8 @@ def example_spec() -> dict:
     for r in df.to_dict("records"):
         f = next((r[c] for c in img if r.get(c)), "")
         if f:
-            rows.append({"sample_id": r["sample_id"], "group": r["group"], "slide": slide_key(Path(f).name), "section": int(r.get("section") or 1)})
+            rows.append({"sample_id": r["sample_id"], "group": r["group"], "slide": slide_key(Path(f).name), "section": int(r.get("section") or 1),
+                         **{k: str(r[k]).strip() for k in ("pair", "sex", "animal") if str(r.get(k) or "").strip()}})
     groups = list(dict.fromkeys(r["group"] for r in rows))
     ref = next((g for g in groups if g.lower() in ("control", "wt", "wild type", "wildtype", "ctrl")), groups[0] if groups else "")
     first = lambda col: (df[col].iloc[0] if col in df.columns and len(df) else "")   # noqa: E731
@@ -258,7 +259,8 @@ def example_spec() -> dict:
             "matrix": meta.get("matrix") or "", "matrix_by_mode": meta.get("matrix_by_mode") or {},
             "internal_standards": meta.get("internal_standards") or "none",
             "pixel_size_um": float(meta["pixel_size_um"]) if meta.get("pixel_size_um") else None,
-            "plane": meta.get("plane") or "auto",
+            "plane": meta.get("plane") or "auto", "bregma": clean_bregma(meta.get("bregma")),
+            "guide": str(meta.get("guide") or "auto"),
             "title": meta.get("title") or "Example",
             "description": meta.get("description") or f"{len(rows)} sections from {len(info['files'])} imzML files ({', '.join(groups)})."}
 
@@ -289,6 +291,9 @@ different modes share the slide name), the current setup, and the conversation. 
 - plane: how brain sections were cut, "coronal" or "sagittal", if the user says it; else "auto" (the atlas step
   then works it out from the data).
 - pixel_size_um only if the user says it.
+- bregma: for coronal mouse brain sections, the range of levels the sections come from, in mm from bregma (+ anterior,
+  - posterior), only if the user gives one (e.g. "around bregma -1.8" -> [-1.2, -2.4]; "between -1.3 and -2.5" ->
+  [-1.3, -2.5]); else null.
 Keep what the current setup already has unless the user changes it. If something essential is missing (which section
 is which group), ask in 'answer' and leave those rows out rather than guessing."""
 
@@ -310,6 +315,7 @@ SETUP_SCHEMA = {
         "file_modes": {"type": "array", "maxItems": 400, "items": {"type": "object", "properties": {
             "file": {"type": "string"}, "mode": {"type": "string", "enum": list(MODES)}}, "required": ["file", "mode"]}},
         "pixel_size_um": {"type": ["number", "null"]},
+        "bregma": {"type": ["array", "null"], "items": {"type": "number"}, "maxItems": 2},
         "title": {"type": "string"},
     },
     "required": ["answer", "rows", "control", "case", "species", "tissue", "matrix"],
@@ -326,7 +332,7 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
     files = spec.get("files") or []
     slides = sorted({f["slide"] for f in files})
     current = {k: spec.get(k) for k in ("rows", "control", "case", "species", "tissue", "matrix", "matrix_by_mode",
-                                         "internal_standards", "plane", "pixel_size_um", "title")}
+                                         "internal_standards", "plane", "pixel_size_um", "bregma", "title")}
     user = json.dumps({"files": [{k: f.get(k) for k in ("name", "mode", "slide", "polarity", "n_spectra")} for f in files],
                        "slides": slides, "current_setup": current,
                        "conversation": [{"from": m.get("role"), "text": str(m.get("text", ""))[:1500]} for m in messages[-10:]]})
@@ -336,12 +342,14 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
         return {"answer": f"The setup assistant is not available right now ({e}). You can fill in the table yourself.",
                 "setup": current, "changes": []}
     rows, seen = [], set()
+    keep = {r.get("sample_id"): r for r in current.get("rows") or []}    # pair / sex the sheet or the design review gave
     for r in a.get("rows") or []:
         sid, slide = _clean_id(r.get("sample_id")), str(r.get("slide") or "")
         if not sid or sid in seen or slide not in slides:
             continue
         seen.add(sid)
-        rows.append({"sample_id": sid, "group": _clean_id(r.get("group")), "slide": slide, "section": max(1, int(r.get("section") or 1))})
+        rows.append({"sample_id": sid, "group": _clean_id(r.get("group")), "slide": slide, "section": max(1, int(r.get("section") or 1)),
+                     **{k: keep[sid][k] for k in ("pair", "sex", "animal") if sid in keep and keep[sid].get(k)}})
     new = dict(current)
     if rows:
         new["rows"] = rows
@@ -362,6 +370,11 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
         new["plane"] = a["plane"]
     if a.get("internal_standards") in ("none", *INTERNAL_STANDARDS):
         new["internal_standards"] = a["internal_standards"]
+    b = clean_bregma(a.get("bregma"))
+    if b:
+        new["bregma"] = b
+        if new.get("plane") in (None, "", "auto"):
+            new["plane"] = "coronal"           # a bregma range means coronal sections
     if isinstance(a.get("pixel_size_um"), (int, float)) and 1 <= a["pixel_size_um"] <= 1000:
         new["pixel_size_um"] = float(a["pixel_size_um"])
     if str(a.get("title") or "").strip():
@@ -376,6 +389,28 @@ def assist(spec: dict, messages: list[dict], llm) -> dict:
         out["files"] = new_files
         out["changes"].append("file_modes")
     return out
+
+
+def clean_bregma(v) -> list[float] | None:
+    """[from, to] in mm from bregma (a single number -> +-0.6 mm around it); None if not a plausible mouse level."""
+    if v is None or v == "" or v == []:
+        return None
+    vals = v if isinstance(v, (list, tuple)) else [v]
+    try:
+        vals = [float(x) for x in vals if x is not None and str(x).strip() != ""]
+    except (TypeError, ValueError):
+        return None
+    if not vals or not all(-8.5 <= x <= 6.0 for x in vals):
+        return None
+    if len(vals) == 1:
+        vals = [vals[0] + 0.6, vals[0] - 0.6]
+    lo, hi = max(vals[:2]), min(vals[:2])
+    if lo - hi < 0.2:
+        lo, hi = lo + 0.3, hi - 0.3
+    return [round(lo, 2), round(hi, 2)]
+
+
+GUIDES = ("auto", "neutral")
 
 
 def check(spec: dict) -> dict:
@@ -433,18 +468,55 @@ def check(spec: dict) -> dict:
         add("pass" if k >= 3 else "warn", f"{n[ctl]} {ctl} and {n[case]} {case} sections"
             + ("" if k >= 3 else ": below 3 per group the groups are described but not tested"))
         paired = all(sorted(r["group"] for r in rows if r["slide"] == s) == sorted([ctl, case]) for s in {r["slide"] for r in rows})
-        add("pass", "Every slide holds one section of each group: the groups are compared within slides (paired), which "
-                    "cancels slide-to-slide differences." if paired else
-            "The comparison is unpaired (slides do not each hold one section of each group).")
+        pairs = {}
+        for r in rows:
+            if str(r.get("pair") or "").strip():
+                pairs.setdefault(str(r["pair"]).strip(), []).append(r["group"])
+        complete = bool(pairs) and all(sorted(g) == sorted([ctl, case]) for g in pairs.values()) and \
+            sum(len(g) for g in pairs.values()) == len([r for r in rows if r["group"] in (ctl, case)])
+        if pairs and not complete:
+            add("fail", "The pair column must give every section exactly one partner of the other group "
+                        f"({len(pairs)} pairs now; check the table, or clear the pairs).")
+        elif complete:
+            cross = sum(len({r["slide"] for r in rows if str(r.get("pair") or "").strip() == p}) > 1 for p in pairs)
+            add("pass", f"Compared in {len(pairs)} pairs" + (f" ({cross} across slides)" if cross else "")
+                + f": each {case} section against its own {ctl}.")
+        else:
+            add("pass", "Every slide holds one section of each group: the groups are compared within slides (paired), which "
+                        "cancels slide-to-slide differences." if paired else
+                "The comparison is unpaired (slides do not each hold one section of each group). The design review can "
+                "suggest pairs.")
+        sexes = {str(r.get("sex") or "").strip() for r in rows} - {""}
+        if len(sexes) >= 2:
+            def _n(sx):     # pairs within that sex (when paired), else the smaller group
+                if complete:
+                    return sum(all(str(r.get("sex") or "").strip() == sx for r in rows if str(r.get("pair") or "").strip() == p)
+                               for p in pairs)
+                return min(sum(r["group"] == g and str(r.get("sex") or "").strip() == sx for r in rows) for g in (ctl, case))
+            enough = [sx for sx in sorted(sexes) if _n(sx) >= 3]
+            if enough:
+                add("pass", f"Sex is in the table ({', '.join(sorted(sexes))}): the tests are also run within "
+                    + ("each sex" if len(enough) == len(sexes) else ", ".join(enough)) + " (exploratory).")
+            else:
+                add("pass", f"Sex is in the table ({', '.join(sorted(sexes))}), but no sex has 3 "
+                    + ("pairs" if complete else "sections per group") + ", so the tests are not repeated within each sex.")
     sp, ti = (spec.get("species") or "").lower(), (spec.get("tissue") or "").lower()
     if sp in ("mouse", "mus musculus") and ("brain" in ti or ti in ("cortex", "hippocampus", "cerebellum", "striatum")):
         atlas = references()["allen_atlas"]
-        pl = spec.get("plane") if spec.get("plane") in ("coronal", "sagittal") else None
+        bregma = clean_bregma(spec.get("bregma"))
+        pl = "coronal" if bregma else (spec.get("plane") if spec.get("plane") in ("coronal", "sagittal") else None)
         add("pass" if atlas else "warn", "Mouse brain: each section will be registered to the Allen mouse brain atlas, and the "
             "groups also compared in white matter, cortex, hippocampus and other regions ("
             + (f"{pl} sections" if pl else "coronal or sagittal: the plane is found from the data; say it if you know it")
+            + (f", searched between bregma {bregma[0]:+.1f} and {bregma[1]:+.1f} mm" if bregma else "")
             + ")."
             + ("" if atlas else " The atlas is not cached yet; it will be downloaded on first use."))
+        if not bregma and pl != "sagittal":
+            add("warn", "Bregma level not given: the whole brain is searched. Coronal sections in front of and behind the "
+                        "middle can look alike; if you know the level (e.g. 'around bregma -1.8'), give it.")
+        if str(spec.get("guide") or "auto") == "neutral":
+            add("pass", "Registration guide: a white-matter lipid that varies little between sections (for conditions "
+                        "that change sulfatides).")
     else:
         add("pass", "Regions: the whole section plus tissue territories found in the data"
                     + (" (the Allen atlas regions are for mouse brain)" if sp or ti else
@@ -529,13 +601,14 @@ class MsiManager:
         d.mkdir(parents=True)
         by_slide_mode = {(f["slide"], f["mode"]): str((folder / f["rel"]).resolve()) for f in files}
         sp, ti = (spec.get("species") or "").strip().lower(), (spec.get("tissue") or "").strip().lower()
+        extra = [c for c in ("pair", "sex", "animal") if any(str(r.get(c) or "").strip() for r in spec["rows"])]
         with open(d / "sample_sheet.csv", "w", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["sample_id", "group", "slide", "section"] + (["species"] if sp else []) + (["tissue"] if ti else [])
+            w.writerow(["sample_id", "group", "slide", "section"] + extra + (["species"] if sp else []) + (["tissue"] if ti else [])
                        + [f"imzml_{m}" for m in modes])
             for r in spec["rows"]:
-                w.writerow([r["sample_id"], r["group"], r["slide"], int(r["section"])] + ([sp] if sp else []) + ([ti] if ti else [])
-                           + [by_slide_mode.get((r["slide"], m), "") for m in modes])
+                w.writerow([r["sample_id"], r["group"], r["slide"], int(r["section"])] + [_clean_id(r.get(c)) for c in extra]
+                           + ([sp] if sp else []) + ([ti] if ti else []) + [by_slide_mode.get((r["slide"], m), "") for m in modes])
         mat = spec.get("matrix")
         mats = matrix_by_mode(spec, modes)
         ist = spec.get("internal_standards") if spec.get("internal_standards") in INTERNAL_STANDARDS else None
@@ -544,12 +617,22 @@ class MsiManager:
                   "modes": {m: {"polarity": "positive" if m.endswith("positive") else "negative",
                                 "analyte": "metabolite" if m.startswith("metabolite") else "lipid",
                                 **({"matrix": MATRICES.get(mats[m]) or "none"} if mats[m] != mat else {})} for m in modes},
-                  "design": {"control": spec.get("control"), "case": spec.get("case")},
+                  "design": {"control": spec.get("control"), "case": spec.get("case"),
+                             **({"replicate_column": "animal"} if "animal" in extra else {})},
                   "acquisition": {"matrix_formula": MATRICES.get(mat), "pixel_size_um": spec.get("pixel_size_um") or None}}
         if ist:
             params["internal_standards"] = ist
+        regions_p = {}
         if spec.get("plane") in ("coronal", "sagittal"):
-            params["regions"] = {"atlas_plane": spec["plane"]}
+            regions_p["atlas_plane"] = spec["plane"]
+        bregma = clean_bregma(spec.get("bregma"))
+        if bregma:
+            regions_p.update(ap_search_bregma_mm=bregma, atlas_plane="coronal")
+        guide = str(spec.get("guide") or "auto").strip()
+        if guide and guide != "auto":
+            regions_p["guide"] = guide[:60]
+        if regions_p:
+            params["regions"] = regions_p
         import yaml
         (d / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
         job = {"id": job_id, "kind": "msi", "status": "queued", "created": _now(), "started": None, "finished": None, "error": None,
@@ -558,7 +641,12 @@ class MsiManager:
                "modes": modes, "rows": spec["rows"], "control": spec.get("control"), "case": spec.get("case"),
                "species": sp, "tissue": ti, "matrix": mat,
                "matrix_by_mode": {m: mats[m] for m in modes} if len(set(mats.values())) > 1 else {},
-               "internal_standards": ist or "none", "plane": spec.get("plane") or "auto", "transcript": spec.get("transcript") or [],
+               "internal_standards": ist or "none", "plane": "coronal" if bregma else (spec.get("plane") or "auto"),
+               "bregma": bregma, "guide": guide or "auto", "pair_column": "pair" in extra, "sex_column": "sex" in extra,
+               "design_review": spec.get("design_review") or None,
+               "extra_analyses": [x for x in (spec.get("extra_analyses") or []) if isinstance(x, dict) and x.get("approved")][:5],
+               "ai_model": spec.get("ai_model") if spec.get("ai_model") in ("local", "claude") else "local",
+               "transcript": spec.get("transcript") or [],
                "codebank_version": codebank_version()}
         self._save(job)
         self._pool.submit(self._run, job_id)
@@ -588,8 +676,18 @@ class MsiManager:
         rd = run_dir(d)
         st = _json(rd / "run_status.json").get("state") if rd else None
         ok = code == 0 and st == "done"
-        self._update(job_id, status="success" if ok else "failed", finished=_now(), exit_code=code,
-                     error=None if ok else failure_text(d))
+        job = self._update(job_id, status="success" if ok else "failed", finished=_now(), exit_code=code,
+                           error=None if ok else failure_text(d))
+        if ok and job.get("extra_analyses"):
+            start_ai(job_id)
+
+    def ai_context(self, job: dict) -> str:
+        rows = job.get("rows") or []
+        dr = job.get("design_review") or {}
+        return (f"Title: {job.get('title')}. {job.get('description') or ''}\n"
+                f"Groups: {job.get('control')} (reference) vs {job.get('case')}; {len(rows)} sections; species {job.get('species') or '?'}, "
+                f"tissue {job.get('tissue') or '?'}; ion modes {', '.join(job.get('modes') or [])}.\n"
+                f"Design review: {dr.get('summary', '')}")
 
     def cancel(self, job_id: str) -> dict:
         job = self.load(job_id)
@@ -1119,4 +1217,27 @@ def chat(job_id: str, question: str, llm) -> dict:
 def reset_chat(job_id: str) -> dict:
     _chat_path(job_id).unlink(missing_ok=True)
     return {"transcript": []}
+
+
+def start_ai(job_id: str, only: str | None = None) -> None:
+    """Run the job's approved extra analyses (or one of them again) in the background."""
+    from . import ai_analyses
+    d = root() / "jobs" / job_id
+    job = msi_jobs.load(job_id)
+    rd = run_dir(d)
+    if not rd:
+        raise MsiError("The run has no results yet.")
+    todo = [x for x in job.get("extra_analyses") or [] if not only or x.get("id") == only]
+    if not todo:
+        raise KeyError(only or "extra analyses")
+    ai_analyses.runner.start("msi", d, rd, todo, job.get("ai_model") or "local", msi_jobs.ai_context(job))
+
+
+def ai_results(job_id: str) -> dict:
+    from . import ai_analyses
+    job = msi_jobs.load(job_id)
+    res = {r["id"]: r for r in ai_analyses.runner.results(root() / "jobs" / job_id)}
+    out = [res.get(x["id"], {**{k: x.get(k) for k in ("id", "title", "why", "plan")}, "status": "not started"})
+           for x in job.get("extra_analyses") or []]
+    return {"analyses": out, "model_choice": job.get("ai_model") or "local"}
 
