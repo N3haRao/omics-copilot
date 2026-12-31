@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, scFileUrl, type DePoints, type Figure, type ScMessage, type ScOverview, type UmapPoints } from "../api";
+import { api, scFileUrl, type DePoints, type Figure, type ScMessage, type ScMoreItem, type ScOverview, type UmapPoints } from "../api";
 import { Badge, Markdown, Notice, Tabs } from "../components/common";
 import { UmapPlot, useGeneLabels, Volcano } from "../components/InteractivePlots";
 import { FigureCards, GeneInput, VizCard } from "../components/FigureCard";
@@ -11,7 +11,7 @@ import { fmtTime } from "../format";
 // One single-cell analysis: progress while it runs, then the results (overview, cell types, composition, differential
 // expression per cell type, QC, methods and files) and a chat about them.
 
-type Tab = "overview" | "types" | "composition" | "de" | "qc" | "files";
+type Tab = "overview" | "types" | "composition" | "de" | "more" | "qc" | "files";
 const RUNNING = new Set(["queued", "running"]);
 const STEP_LABELS: Record<string, string> = {
   SC01_validate_scrna: "Check the inputs", SC02_cell_qc: "Cell quality control", SC03_doublets: "Doublets",
@@ -80,11 +80,14 @@ export default function ScRun() {
           </div>
           <Tabs<Tab> active={tab} onChange={setTab} tabs={[
             { id: "overview", label: "Overview" }, { id: "types", label: "Cell types" }, { id: "composition", label: "Composition" },
-            { id: "de", label: "Genes per cell type" }, { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }]} />
+            { id: "de", label: "Genes per cell type" },
+            ...(ov.more && Object.keys(ov.more).length ? [{ id: "more" as Tab, label: "More analyses" }] : []),
+            { id: "qc", label: "Quality" }, { id: "files", label: "Methods & files" }]} />
           {tab === "overview" && <Overview ov={ov} />}
           {tab === "types" && <CellTypes ov={ov} />}
           {tab === "composition" && <Composition ov={ov} />}
           {tab === "de" && <De ov={ov} />}
+          {tab === "more" && <More ov={ov} />}
           {tab === "qc" && <Quality ov={ov} />}
           {tab === "files" && <Files ov={ov} />}
         </>
@@ -406,3 +409,58 @@ function ScCopilot({ ov, done }: { ov: ScOverview; done: boolean }) {
   });
   return null;
 }
+
+// Code bank v0.11.0: RNA velocity, cell-cell communication, splicing, poly(A) sites, integration with other omics.
+// Each section says what the step found, or why it did not run (e.g. velocity needs the raw reads).
+const MORE: { key: "velocity" | "communication" | "splicing" | "polya_sites"; title: string; prefix: string; what: string }[] = [
+  { key: "velocity", title: "RNA velocity", prefix: "SC11", what: "Where cells are heading, from their spliced and unspliced RNA (scVelo). It describes the cells; it does not compare the groups." },
+  { key: "communication", title: "Cell-cell communication", prefix: "SC12", what: "Which cell types may signal to which, through which ligand -> receptor pairs, and what changes between the groups (LIANA; samples are the replicates). Predictions from expression, to test experimentally." },
+  { key: "splicing", title: "Splicing per cell type", prefix: "SC13", what: "Changes in splice-junction use within each cell type (pseudobulk, edgeR)." },
+  { key: "polya_sites", title: "Poly(A) sites", prefix: "SC14", what: "Changes in which poly(A) site each gene uses, per cell type: shorter or longer 3' ends." },
+]
+
+function MoreSection({ ov, title, what, item, prefix }: { ov: ScOverview; title: string; what: string; item?: ScMoreItem; prefix: string }) {
+  if (!item) return null
+  const figures = (ov.figures ?? []).filter((f) => f.path.startsWith(prefix))
+  const tables = (ov.tables ?? []).filter((t) => t.path.startsWith(prefix))
+  return (
+    <section className="card">
+      <h2 style={{ marginTop: 0 }}>{title} {item.ran ? <Badge status="success" label="ran" /> : <Badge status="warning" label="not run" />}</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>{what}</p>
+      {!item.ran && <p>{item.why}</p>}
+      {item.ran && <>
+        {item.per_cell_type && <ul className="small">{Object.entries(item.per_cell_type).map(([k, v]) => <li key={k}><strong>{k}</strong>: {String(v)}</li>)}</ul>}
+        {typeof item.tested === "number" && <p className="small">{String(item.tested)} interactions tested; {String(item.significant)} significant ({String(item.up)} stronger, {String(item.down)} weaker in the compared group).</p>}
+        {typeof item.median_fit_r === "number" && <p className="small">{String(item.bulk_samples)} bulk samples; median fit r = {String(item.median_fit_r)} (1 = the cell types explain the bulk profile fully).</p>}
+        {Array.isArray(item.group_test) && item.group_test.length > 0 && <ul className="small">{(item.group_test as string[]).map((g) => <li key={g}>{g}</li>)}</ul>}
+        {Array.isArray(item.layers) && <p className="small">Layers: {(item.layers as string[]).join(", ")}.</p>}
+        {item.factor_most_related_to_groups != null && (() => { const f = item.factor_most_related_to_groups as { factor: string; r: number; p: number };
+          return <p className="small"><strong>{f.factor}</strong> relates most to the groups (r = {Number(f.r).toFixed(2)}, p = {Number(f.p).toPrecision(2)}).</p> })()}
+        {!!item.top?.length && <><p className="small" style={{ marginBottom: 2 }}><strong>Top results</strong></p><ul className="small">{item.top.map((t) => <li key={t}>{t}</li>)}</ul></>}
+        {!!item.flags?.length && item.flags.map((f) => <Notice key={f} kind="warning">{f}</Notice>)}
+        {(item.limits || item.note) && <p className="muted small">{item.limits || item.note}</p>}
+        <FigureGrid jobId={ov.id} figures={figures} />
+        {tables.length > 0 && <p className="small">Tables: {tables.map((t, i) => <span key={t.path}>{i > 0 && " · "}<a href={scFileUrl(ov.id, t.path, true)}>{t.label}</a></span>)}</p>}
+      </>}
+    </section>
+  )
+}
+
+function More({ ov }: { ov: ScOverview }) {
+  const m = ov.more ?? {}
+  const ig = m.integration
+  return (
+    <>
+      {MORE.map((x) => <MoreSection key={x.key} ov={ov} title={x.title} what={x.what} item={m[x.key]} prefix={x.prefix} />)}
+      {ig && <>
+        <MoreSection ov={{ ...ov, figures: (ov.figures ?? []).filter((f) => f.path.includes("deconvolution")), tables: (ov.tables ?? []).filter((t) => t.path.includes("deconvolution")) }}
+          title="Bulk RNA-seq deconvolution" prefix="SC15" item={ig.bulk_deconvolution}
+          what="Each bulk RNA-seq sample as a mix of this study's cell types: estimated cell-type shares, and their difference between the bulk groups." />
+        <MoreSection ov={{ ...ov, figures: (ov.figures ?? []).filter((f) => f.path.includes("mofa")), tables: (ov.tables ?? []).filter((t) => t.path.includes("mofa")) }}
+          title="Multi-omics factors (MOFA2)" prefix="SC15" item={ig.mofa}
+          what="Factors shared across the cell types' expression, the cell-type composition and any other omics of the same samples; which layers each factor explains and how it relates to the groups. Exploratory with few samples." />
+      </>}
+    </>
+  )
+}
+
