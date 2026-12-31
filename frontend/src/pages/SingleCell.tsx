@@ -41,6 +41,13 @@ export default function SingleCell() {
   const [title, setTitle] = useState("");
   const [check, setCheck] = useState<{ ok: boolean; lines: { status: string; text: string }[] } | null>(null);
   const [origin, setOrigin] = useState<string | undefined>();
+  // code bank v0.11.0: raw reads and other omics
+  const [assay, setAssay] = useState<"cells" | "nuclei">("cells");
+  const [bulk, setBulk] = useState<string | null>(null);
+  const [bulkSamples, setBulkSamples] = useState<string | null>(null);
+  const [bulkCondition, setBulkCondition] = useState("");
+  const [layers, setLayers] = useState<string[]>([]);
+  const [pickFor, setPickFor] = useState<"bulk" | "bulkSamples" | "layer" | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -50,7 +57,13 @@ export default function SingleCell() {
 
   const samples: ScSample[] = info?.samples ?? [];
   const levels = useMemo(() => Array.from(new Set(Object.values(groups).map((g) => g.trim()).filter(Boolean))).sort(), [groups]);
-  useEffect(() => { setCheck(null); }, [groups, donors, ref, test, annotation, settings, sampleColumn]);
+  useEffect(() => { setCheck(null); }, [groups, donors, ref, test, annotation, settings, sampleColumn, organism, assay, bulk, bulkSamples, bulkCondition, layers]);
+  const genome = status?.genomes?.find((g) => g.species === organism);
+  async function downloadGenome() {
+    if (!organism) return;
+    setBusy("genome"); setErr(null);
+    try { await api.fastqReference(organism); setStatus(await api.sc.status()); } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
+  }
 
   async function inspect(next: { server?: string; upload_id?: string; label: string }, column = "") {
     setBusy("inspect"); setErr(null); setInfo(null);
@@ -94,6 +107,8 @@ export default function SingleCell() {
     description: messages.filter((m) => m.role === "user").map((m) => m.text).join("\n\n"),
     groups, donors: Object.values(donors).some((d) => d.trim()) ? donors : {}, reference_level: ref, test_level: test,
     annotation_reference: annotation, organism, settings, setup_origin: origin, transcript: messages,
+    assay: info?.kind === "fastq" ? assay : undefined, bulk_server: bulk ?? undefined, bulk_samples_server: bulk ? bulkSamples ?? undefined : undefined,
+    bulk_condition: bulk && bulkSamples ? bulkCondition.trim() || undefined : undefined, extra_layers_server: layers,
   });
 
   async function runCheck() {
@@ -132,9 +147,11 @@ export default function SingleCell() {
     <>
       <h1>Single-cell RNA-seq</h1>
       <p className="muted">
-        From 10x count matrices to cell types and what changes in each. The code bank's single-cell module removes poor-quality
-        cells and doublets, clusters the cells, names cell types from a reference, tests whether cell-type proportions change, and
-        compares the groups within each cell type (pseudobulk DESeq2, with samples, not cells, as the replicates).
+        From raw reads or 10x count matrices to cell types and what changes in each. The code bank's single-cell module removes
+        poor-quality cells and doublets, clusters the cells, names cell types from a reference, tests whether cell-type proportions
+        change, and compares the groups within each cell type (pseudobulk DESeq2, with samples, not cells, as the replicates).
+        {status?.v011 && <> It also finds cell-cell communication and, with other omics of the same samples, shared factors; from raw
+        reads also RNA velocity, splicing and poly(A) site usage per cell type.</>}
       </p>
       {status && !status.available && <Notice kind="warning">{status.why}</Notice>}
       {err && <Notice kind="fail">{err}</Notice>}
@@ -143,7 +160,9 @@ export default function SingleCell() {
         <h2>1. Your data</h2>
         <p className="muted small">One 10x output per sample (a folder with <code>matrix.mtx.gz</code>, <code>features.tsv.gz</code>,{" "}
           <code>barcodes.tsv.gz</code>, or a <code>.h5</code> file), all in one folder named by sample; or one Seurat object /
-          SingleCellExperiment saved as <code>.rds</code>. Large data: copy it to the server and choose it here (nothing is copied again).</p>
+          SingleCellExperiment saved as <code>.rds</code>{status?.v011 && <>; or the raw reads: FASTQ files named as Cell Ranger expects
+          (<code>sample_S1_L001_R1_001.fastq.gz</code> and <code>_R2_</code>), in one folder or one folder per sample</>}. Large data: copy it
+          to the server and choose it here (nothing is copied again).</p>
         <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
           <button type="button" className="secondary" onClick={() => setPicking("folder")} disabled={busy !== null}>Choose a folder on the server</button>
           <button type="button" className="secondary" onClick={() => setPicking("rds")} disabled={busy !== null}>Choose an .rds on the server</button>
@@ -158,6 +177,8 @@ export default function SingleCell() {
           <div style={{ marginTop: 10 }}>
             <p className="small" style={{ margin: 0 }}><strong>{input.label}</strong>{" "}
               {info.kind === "rds" ? <span className="muted">· {info.object}, {info.n_cells?.toLocaleString()} cells, {info.n_genes?.toLocaleString()} genes</span>
+                : info.kind === "fastq" ? <span className="muted">· raw reads: {samples.length} samples, {samples.reduce((a, s) => a + (s.lanes ?? 0), 0)} lane(s),
+                  {" "}{samples.reduce((a, s) => a + (s.size_gb ?? 0), 0).toFixed(1)} GB (mapped and counted with STARsolo first)</span>
                 : <span className="muted">· {samples.length} samples{samples.every((s) => s.cells) ? `, ${samples.reduce((a, s) => a + (s.cells ?? 0), 0).toLocaleString()} cells` : ""}</span>}
             </p>
             {info.skipped.length > 0 && <p className="muted small" style={{ margin: "4px 0 0" }}>Not a 10x sample (ignored): {info.skipped.join(", ")}</p>}
@@ -198,11 +219,11 @@ export default function SingleCell() {
           )}
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Sample</th><th>Cells</th><th>Group</th><th>Donor <span className="muted small">(paired designs)</span></th></tr></thead>
+              <thead><tr><th>Sample</th><th>{info?.kind === "fastq" ? "Reads" : "Cells"}</th><th>Group</th><th>Donor <span className="muted small">(paired designs)</span></th></tr></thead>
               <tbody>{samples.map((s) => (
                 <tr key={s.sample}>
                   <td>{s.sample}</td>
-                  <td className="num">{s.cells?.toLocaleString() ?? ""}</td>
+                  <td className="num">{info?.kind === "fastq" ? `${s.lanes} lane(s), ${s.size_gb} GB` : s.cells?.toLocaleString() ?? ""}</td>
                   <td><input type="text" value={groups[s.sample] ?? ""} aria-label={`Group of ${s.sample}`} list="sc-groups"
                     onChange={(e) => setGroups({ ...groups, [s.sample]: e.target.value })} style={{ maxWidth: 160 }} /></td>
                   <td><input type="text" value={donors[s.sample] ?? ""} aria-label={`Donor of ${s.sample}`}
@@ -220,6 +241,16 @@ export default function SingleCell() {
             <label className="field" style={{ minWidth: 280 }}><span>Cell-type reference</span>
               <select value={annotation} onChange={(e) => setAnnotation(e.target.value)}>
                 {Object.entries(status?.references ?? { auto: "Automatic" }).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            {info?.kind === "fastq" && <>
+              <label className="field"><span>Species (genome to map to)</span>
+                <select value={organism ?? ""} onChange={(e) => setOrganism(e.target.value || null)}>
+                  <option value="">Choose…</option>{(status?.genomes ?? []).map((g) => <option key={g.species} value={g.species}>{g.label}</option>)}</select>
+                {genome && !genome.ready && <span className="small">{genome.downloading ? <><span className="spinner" /> downloading the genome…</>
+                  : <button type="button" className="link" onClick={downloadGenome} disabled={busy !== null}>download this genome (once)</button>}</span>}</label>
+              <label className="field"><span>Cells or nuclei</span>
+                <select value={assay} onChange={(e) => setAssay(e.target.value as "cells" | "nuclei")}>
+                  <option value="cells">Single cells</option><option value="nuclei">Single nuclei (count intronic reads too)</option></select></label>
+            </>}
             <label className="field"><span>Name (optional)</span>
               <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={ref && test ? `${test} vs ${ref}` : ""} /></label>
           </div>
@@ -236,6 +267,35 @@ export default function SingleCell() {
                 </label>))}
             </div>
           </details>
+          {status?.v011 && (
+            <details className="small" style={{ marginTop: 10 }} open={Boolean(bulk || layers.length)}>
+              <summary className="muted">Other omics of these samples, and bulk RNA-seq (optional){bulk || layers.length ? ` (${(bulk ? 1 : 0) + layers.length} file(s))` : ""}</summary>
+              <p className="muted" style={{ margin: "8px 0" }}>
+                <strong>Extra layers</strong>: other measurements of the same samples (lipids, metabolites, proteins, methylation ...), one CSV per
+                kind: features in rows, one column per sample, named as in the table above. With 6 or more samples, MOFA2 looks for factors
+                shared across them and the cell types.{" "}<strong>Bulk RNA-seq</strong>: a counts table (genes in rows, one column per bulk
+                sample; e.g. from the bulk workspace): each bulk sample's cell-type shares are estimated from this study's cell types.</p>
+              <div className="row" style={{ flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                {layers.map((l) => <span key={l} className="chip">{pickLabel(l)} <button type="button" className="link" aria-label={`Remove ${pickLabel(l)}`}
+                  onClick={() => setLayers(layers.filter((x) => x !== l))}>×</button></span>)}
+                <button type="button" className="secondary" onClick={() => setPickFor("layer")} disabled={busy !== null}>+ Add an extra layer</button>
+              </div>
+              <div className="row" style={{ flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 8 }}>
+                {bulk ? <span className="chip">bulk counts: {pickLabel(bulk)} <button type="button" className="link" aria-label="Remove the bulk counts"
+                  onClick={() => { setBulk(null); setBulkSamples(null); }}>×</button></span>
+                  : <button type="button" className="secondary" onClick={() => setPickFor("bulk")} disabled={busy !== null}>Choose bulk RNA-seq counts</button>}
+                {bulk && (bulkSamples ? <span className="chip">bulk samples: {pickLabel(bulkSamples)} <button type="button" className="link" aria-label="Remove the bulk sample table"
+                  onClick={() => setBulkSamples(null)}>×</button></span>
+                  : <button type="button" className="secondary" onClick={() => setPickFor("bulkSamples")} disabled={busy !== null}>Bulk sample table (optional: compares groups)</button>)}
+                {bulk && bulkSamples && <label className="field" style={{ minWidth: 200 }}><span>Group column of the bulk table</span>
+                  <input type="text" value={bulkCondition} onChange={(e) => setBulkCondition(e.target.value)} placeholder="the second column" /></label>}
+              </div>
+              {pickFor && <ServerPicker mode="file" accept={[".csv", ".tsv", ".txt", ".gz"]} onClose={() => setPickFor(null)}
+                onPick={(t) => { const f = t[0]; setPickFor(null); if (!f) return;
+                  if (pickFor === "layer") setLayers(layers.includes(f) ? layers : [...layers, f]);
+                  else if (pickFor === "bulk") setBulk(f); else setBulkSamples(f); }} />}
+            </details>
+          )}
           <div className="row" style={{ marginTop: 14, gap: 8 }}>
             <button className="secondary" onClick={runCheck} disabled={busy !== null || !ref || !test}>
               {busy === "check" ? <><span className="spinner" /> Checking…</> : "Check the setup"}</button>
