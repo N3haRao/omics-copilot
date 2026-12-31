@@ -655,6 +655,12 @@ export const api = {
     chat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`),
     ask: (id: string, question: string, model: ChatModelId) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, json({ question, model })),
     resetChat: (id: string) => request<{ transcript: ScMessage[] }>(`/api/msi/jobs/${id}/chat`, { method: "DELETE" }),
+    designReview: (spec: MsiSpec, messages: { role: string; text: string }[], model: ChatModelId) =>
+      request<DesignReview>("/api/msi/design-review", json({ spec, messages, model })),
+    ai: (id: string) => request<{ analyses: AiAnalysis[]; model_choice: string }>(`/api/msi/jobs/${id}/ai`),
+    aiRun: (id: string, aid: string) => request<{ analyses: AiAnalysis[]; model_choice: string }>(`/api/msi/jobs/${id}/ai/${aid}/run`, { method: "POST" }),
+    aiFileUrl: (id: string, aid: string, rel: string, download = false) =>
+      `/api/msi/jobs/${id}/ai/${aid}/files/${rel.split("/").map(encodeURIComponent).join("/")}${download ? "?download=true" : ""}`,
   },
   rare: {
     status: () => request<RareStatus>("/api/rare/status"),
@@ -782,15 +788,27 @@ export interface MsiFile { rel: string; name: string; ibd: boolean; size_gb: num
   pixel_size_um: number | null; mode: string; slide: string }
 export interface MsiFolder { folder: string; folder_label: string; files: MsiFile[]; slides: string[]; modes: string[];
   sheet: { file: string; rows: Record<string, string>[] } | null; missing_ibd: string[] }
-export interface MsiRow { sample_id: string; group: string; slide: string; section: number }
+export interface MsiRow { sample_id: string; group: string; slide: string; section: number; pair?: string; sex?: string; animal?: string }
 export interface MsiSetup { rows: MsiRow[]; control?: string; case?: string; species?: string; tissue?: string; matrix?: string;
   matrix_by_mode?: Record<string, string>; internal_standards?: string; plane?: string;
-  pixel_size_um?: number | null; title?: string; description?: string }
+  pixel_size_um?: number | null; title?: string; description?: string; bregma?: number[] | null; guide?: string;
+  design_review?: { summary: string; applied: string[] } | null; extra_analyses?: ExtraAnalysis[]; ai_model?: "local" | "claude" }
+export interface ExtraAnalysis { id: string; title: string; why: string; plan: string; approved: boolean }
+export interface DesignRecommendation { id: string; kind: "setting" | "input" | "info"; title: string; why: string;
+  changes: Partial<MsiSetup>; default: boolean }
+export interface DesignReview { summary: string; facts: string[]; recommendations: DesignRecommendation[];
+  extra_analyses: ExtraAnalysis[]; model: string | null; note?: string }
+export interface AiStep { n: number; action: string; thought: string; description?: string; code?: string; result?: string;
+  ok?: boolean; new_files?: string[]; seconds?: number }
+export interface AiAnalysis { id: string; title: string; why?: string; plan?: string; status: string; model?: string;
+  model_choice?: string; summary?: string; findings?: string[]; caveats?: string[]; files?: string[]; steps?: AiStep[];
+  error?: string; started?: string; finished?: string }
 export interface MsiSpec extends MsiSetup { folder?: string; server?: string; folder_label?: string; files: MsiFile[]; transcript?: ScMessage[] }
 export interface MsiJob { id: string; title: string; status: string; created: string; finished: string | null; error?: string | null;
   modes: string[]; rows: MsiRow[]; species?: string; tissue?: string; control?: string; case?: string; folder_label?: string;
   description?: string; codebank_version?: string; matrix?: string;
-  matrix_by_mode?: Record<string, string>; internal_standards?: string }
+  matrix_by_mode?: Record<string, string>; internal_standards?: string; bregma?: number[] | null; guide?: string;
+  design_review?: { summary: string; applied: string[] } | null; extra_analyses?: ExtraAnalysis[]; ai_model?: string }
 export interface MsiFigure { file: string; pdf: string; kind: string; legend: string }
 export interface MsiMode { mode: string; sections?: Record<string, string | number | boolean | null>[]; section_figures?: string[];
   mass_accuracy?: Record<string, unknown>; regions: { name: string; kind: string; label: string; sections: number }[];
