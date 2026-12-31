@@ -982,6 +982,145 @@ def sc_top_genes_heatmap(rd: Path, rel: str):
             "note": "Top 5 genes of each cell type, across cell types (grey: not tested there)."}
 
 
+# ---- single-cell, code bank v0.11.0 (SC11-SC15) -------------------------------------------------------------------
+def _sc_sample_groups(rd: Path) -> dict:
+    c = _csv(rd / "SC05_clusters" / "cells.csv.gz", usecols=["sample", "group"], dtype=str)
+    return {} if c is None else dict(c.drop_duplicates("sample").itertuples(index=False, name=None))
+
+
+def _test_ref(rd: Path) -> tuple[str, str]:
+    p = _yaml(rd / "params.yaml")
+    return str(p.get("test_level") or "test"), str(p.get("reference_level") or "reference")
+
+
+def sc_velocity_pseudotime(rd: Path, rel: str):
+    v = _csv(rd / "SC11_velocity" / "cells_velocity.csv.gz", dtype={"cell": str})
+    u = _csv(rd / "SC05_clusters" / "cells.csv.gz", usecols=["cell", "UMAP_1", "UMAP_2"], dtype={"cell": str})
+    if v is None or u is None:
+        return None
+    d = u.merge(v, on="cell")
+    if d.empty:
+        return None
+    d["_all"] = "cells"
+    d = _cap(d)
+    out = scatter(d, "UMAP_1", "UMAP_2", [("cells", "cells", GREY)], "_all",
+                  fields=[("cell type", "cell_type"), ("sample", "sample"), ("pseudotime", "velocity_pseudotime"),
+                          ("confidence", "velocity_confidence")],
+                  xLabel="UMAP 1", yLabel="UMAP 2", equalAspect=True, colorLabel="velocity pseudotime")
+    pt = _num(d.loc[_num(d["UMAP_1"]).notna() & _num(d["UMAP_2"]).notna(), "velocity_pseudotime"])
+    out["colorValues"] = [_r(x, 3) for x in pt]
+    if pt.isna().any():
+        gone = sorted(d.loc[pt[pt.isna()].index, "cell_type"].astype(str).unique())
+        out["note"] = (f"Grey: no pseudotime for {pt.isna().sum():,} cells ({', '.join(gone[:4])}): they are not connected to the rest "
+                       "of the velocity graph, so scVelo cannot place them on a common time axis.")
+    return out
+
+
+def _lr_label(d: pd.DataFrame) -> pd.Series:
+    return d["source"].astype(str) + " -> " + d["target"].astype(str) + ": " + d["ligand_complex"].astype(str) + " - " + d["receptor_complex"].astype(str)
+
+
+def sc_top_interactions(rd: Path, rel: str):
+    g = _csv(rd / "SC12_communication" / "interactions_per_group.csv.gz")
+    if g is None or g.empty:
+        return None
+    g["_l"] = _lr_label(g)
+    groups = list(dict.fromkeys(g["group"].astype(str)))
+    top = list(dict.fromkeys(g.sort_values("magnitude_rank").groupby("group").head(15)["_l"]))
+    rank = g.pivot_table(index="_l", columns="group", values="magnitude_rank", aggfunc="min").reindex(index=top, columns=groups)
+    lr = g.pivot_table(index="_l", columns="group", values="lr_means", aggfunc="max").reindex(index=top, columns=groups)
+    z = -np.log10(rank.to_numpy(dtype=float).clip(1e-10, 1))
+    return {"type": "heatmap", "rows": top, "cols": groups, "values": [[_r(x, 3) for x in row] for row in z], "scale": "sequential",
+            "zLabel": "-log10 consensus rank (higher = stronger)",
+            "valueText": [[(f"rank {_r(rank.iloc[i, j], 2)}, mean expression {_r(lr.iloc[i, j], 3)}" if not math.isnan(z[i, j]) else "not expressed")
+                           for j in range(len(groups))] for i in range(len(top))],
+            "note": "The 15 strongest interactions of each group (LIANA consensus). Predictions from expression."}
+
+
+def sc_interaction_changes(rd: Path, rel: str):
+    d = _csv(rd / "SC12_communication" / "interactions_differential.csv")
+    if d is None or d.empty or "p" not in d:
+        return None
+    test, ref = _test_ref(rd)
+    d = d.dropna(subset=["p"]).sort_values("p").head(20)
+    if d.empty:
+        return None
+    lab = _lr_label(d).tolist()
+    fc = _num(d["log2fc"])
+    sig = _truthy(d["significant"]) if "significant" in d else pd.Series(False, index=d.index)
+    return {"type": "bar", "orientation": "h", "stacked": True, "categories": lab,
+            "series": [{"name": f"stronger in {test}", "color": UP, "values": [_r(x, 3) if x > 0 else 0 for x in fc]},
+                       {"name": f"weaker in {test}", "color": DOWN, "values": [_r(x, 3) if x < 0 else 0 for x in fc]}],
+            "xLabel": f"log2 fold change of strength, {test} vs {ref}",
+            "tooltips": [[f"p {_r(p, 2)}, FDR {_r(q, 2)}" + (" (significant)" if s else "")] for p, q, s in zip(d["p"], d["fdr"], sig)],
+            "note": "The 20 interactions with the smallest p; strength per sample, samples as replicates (moderated t-test)."}
+
+
+def sc_splicing_counts(rd: Path, rel: str):
+    s = _json(rd / "SC13_splicing" / "splicing_summary.json")
+    cts = s.get("cell_types") or {}
+    if not cts:
+        return None
+    names = list(cts)
+    return {"type": "bar", "orientation": "h", "categories": names,
+            "series": [{"name": "genes tested", "color": GREY, "values": [cts[k].get("genes_tested", 0) for k in names]},
+                       {"name": "with a splicing change", "color": UP, "values": [cts[k].get("n_significant", 0) for k in names]}],
+            "xLabel": "genes", "note": s.get("limits")}
+
+
+def sc_apa_shift(rd: Path, rel: str):
+    d = _csv(rd / "SC14_polya_sites" / "apa_genes_all.csv")
+    if d is None or d.empty:
+        return None
+    test, _ = _test_ref(rd)
+    d["_y"] = _neglog10(d["p"])
+    d["_g"] = np.where(_truthy(d["significant"]), np.where(_num(d["proximal_shift"]) > 0, "short", "long"), "ns")
+    groups = [("short", f"shorter 3' ends in {test}", UP), ("long", f"longer 3' ends in {test}", DOWN), ("ns", "no change", GREY)]
+    items = [(ct, scatter(g, "proximal_shift", "_y", groups, "_g", label=g["gene"], labelled=10, rank=_num(g["p"]),
+                          fields=[("FDR", "FDR"), ("proximal share, reference", "proximal_share_ref"), ("proximal share, test", "proximal_share_test")],
+                          xLabel="change in proximal site share (> 0: shorter 3' ends)", yLabel="-log10 p", vLines=[0]))
+             for ct, g in d.groupby("cell_type", sort=False)]
+    return panels("cell type", items)
+
+
+def sc_deconvolution(rd: Path, rel: str):
+    d = _csv(rd / "SC15_integration" / "deconvolution_proportions.csv")
+    if d is None or d.empty:
+        return None
+    types = list(dict.fromkeys(d["cell_type"].astype(str)))
+    w = d.pivot_table(index="sample", columns="cell_type", values="cell_share", aggfunc="first").reindex(columns=types)
+    fit = _csv(rd / "SC15_integration" / "deconvolution_fit.csv")
+    r = dict(zip(fit["sample"], fit["r"])) if fit is not None else {}
+    return {"type": "bar", "categories": w.index.astype(str).tolist(), "stacked": True,
+            "series": [{"name": t, "color": colour(i), "values": [_r(100 * v, 3) for v in w[t]]} for i, t in enumerate(types)],
+            "yLabel": "% of the bulk sample's cells (estimated)",
+            "tooltips": [[f"fit r = {_r(r.get(s), 3)}"] for s in w.index]}
+
+
+def sc_mofa_variance(rd: Path, rel: str):
+    v = _csv(rd / "SC15_integration" / "mofa_variance_explained.csv")
+    if v is None or v.empty:
+        return None
+    layers = [c for c in v.columns if c != "factor"]
+    m = v[layers].to_numpy(dtype=float)
+    return {"type": "heatmap", "rows": v["factor"].astype(str).tolist(), "cols": layers, "values": [[_r(x, 3) for x in row] for row in m],
+            "scale": "sequential", "zLabel": "% variance explained",
+            "valueText": [[f"{_r(x, 3)}%" for x in row] for row in m]}
+
+
+def sc_mofa_factors(rd: Path, rel: str):
+    z = _csv(rd / "SC15_integration" / "mofa_factors.csv", dtype={"sample": str})
+    if z is None or z.shape[1] < 3:
+        return None
+    test, ref = _test_ref(rd)
+    grp = _sc_sample_groups(rd)
+    z["_g"] = z["sample"].map(grp).fillna("")
+    f1, f2 = z.columns[1], z.columns[2]
+    groups = [(ref, ref, DOWN), (test, test, UP)] + [(g, g, colour(i + 2)) for i, g in enumerate(sorted(set(z["_g"]) - {ref, test}))]
+    return scatter(z, f1, f2, groups, "_g", label=z["sample"], labelled=len(z), rank=pd.Series(range(len(z)), index=z.index), label_all=True,
+                   xLabel=f1, yLabel=f2)
+
+
 def sc_doublets(rd: Path, rel: str):
     d = _csv(rd / "SC03_doublets" / "doublets_per_sample.csv")
     if d is None:
@@ -1165,6 +1304,14 @@ BUILDERS: list[tuple[str, Callable]] = [
     (r"^SC09_pseudobulk_de/de_genes_per_cell_type\.png$", sc_de_genes),
     (r"^SC09_pseudobulk_de/top_genes_heatmap\.png$", sc_top_genes_heatmap),
     (r"^SC03_doublets/doublet_rates\.png$", sc_doublets),
+    (r"^SC11_velocity/velocity_pseudotime\.png$", sc_velocity_pseudotime),
+    (r"^SC12_communication/top_interactions\.png$", sc_top_interactions),
+    (r"^SC12_communication/interaction_changes\.png$", sc_interaction_changes),
+    (r"^SC13_splicing/junctions_per_cell_type\.png$", sc_splicing_counts),
+    (r"^SC14_polya_sites/apa_proximal_shift\.png$", sc_apa_shift),
+    (r"^SC15_integration/deconvolution\.png$", sc_deconvolution),
+    (r"^SC15_integration/mofa_variance\.png$", sc_mofa_variance),
+    (r"^SC15_integration/mofa_factors\.png$", sc_mofa_factors),
     (r"^SC04_normalise_integrate/pca_elbow\.png$", sc_pca_elbow2),
     (r"^04_differential_expression/dispersion_plot\.png$", dispersion_plot),
     (r"^SC06_markers/markers_dotplot\.png$", sc_markers_dotplot),
