@@ -724,11 +724,13 @@ export interface DataType {
 export interface ScStatus {
   available: boolean; why: string | null; references: Record<string, string>;
   settings: Record<string, (string | number)[]>; steps: { name: string; description: string }[];
+  python?: boolean; star?: boolean; v011?: boolean;
+  genomes?: { species: string; label: string; ready: boolean; downloading: boolean }[];
 }
 export interface ScInput { server?: string; upload_id?: string; sample_column?: string }
-export interface ScSample { sample: string; format?: string; cells?: number | null; values?: Record<string, string> }
+export interface ScSample { sample: string; format?: string; cells?: number | null; values?: Record<string, string>; lanes?: number; size_gb?: number }
 export interface ScInputInfo {
-  kind: "tenx" | "rds"; path: string; samples: ScSample[]; skipped: string[]; columns: Record<string, string[]>;
+  kind: "tenx" | "rds" | "fastq"; path: string; samples: ScSample[]; skipped: string[]; columns: Record<string, string[]>;
   object?: string; n_cells?: number; n_genes?: number; sample_columns?: string[]; sample_column?: string;
 }
 export interface ScMessage { role: "user" | "assistant" | "guardrail"; text: string; files?: string[]; model?: string; at?: string }
@@ -736,6 +738,7 @@ export interface ScSpec extends ScInput {
   title?: string; description?: string; groups: Record<string, string>; donors?: Record<string, string>;
   reference_level: string; test_level: string; annotation_reference: string; organism?: string | null;
   settings?: Record<string, string | number>; setup_origin?: string; transcript?: ScMessage[];
+  assay?: "cells" | "nuclei"; bulk_server?: string; bulk_samples_server?: string; bulk_condition?: string; extra_layers_server?: string[];
 }
 export interface ScProposal {
   reply: string; groups: Record<string, string>; donors: Record<string, string>; reference_level: string | null; test_level: string | null;
@@ -747,7 +750,11 @@ export interface ScJob {
 }
 export interface ScStep { name: string; description: string; status: "waiting" | "running" | "success" | "failed" | "stopped"; seconds: number | null }
 export interface ScDeRow { gene: string; gene_id: string; baseMean: string; log2FoldChange: string; padj: string; pvalue: string; significant: string; direction: string }
+export interface ScMoreItem { ran: boolean; why?: string; method?: string; note?: string; limits?: string; top?: string[];
+  flags?: string[]; per_cell_type?: Record<string, string>; [k: string]: unknown }
 export interface ScOverview extends ScJob {
+  more?: { velocity?: ScMoreItem; communication?: ScMoreItem; splicing?: ScMoreItem; polya_sites?: ScMoreItem;
+           integration?: { bulk_deconvolution: ScMoreItem; mofa: ScMoreItem } };
   started: string | null; description: string; groups: Record<string, string>; donors: Record<string, string>;
   input: { kind: string; path: string; server?: string | null; upload_id?: string | null; sample_column?: string | null };
   steps: ScStep[]; progress: number; log_tail: string[]; run_id?: string; headline?: string[];
