@@ -16,7 +16,9 @@ from app.config import settings
 from tests.test_singlecell import env, fake_finished  # noqa: F401  (fixture)
 
 # Figures drawn from R objects, with no table to redraw them from: these stay images
-PNG_ONLY: set[str] = set()   # since code bank v0.9.0 every figure has its table
+# since code bank v0.9.0 every figure has its table; the velocity streamlines are drawn by scVelo (no points to hover),
+# their interactive companion is the velocity pseudotime map
+PNG_ONLY: set[str] = {"SC11_velocity/velocity_stream_cell_types.png"}
 
 
 def test_every_code_bank_figure_is_interactive_or_listed_as_image_only():
