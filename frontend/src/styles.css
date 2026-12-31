@@ -443,3 +443,6 @@ tr.sig td:first-child { font-weight: 600; }
 .home-ask-box textarea { font-family: inherit; }
 
 .setup-grid select.needs-choice { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+.notice-inline { background: var(--warn-soft); color: var(--warn); border: 1px solid transparent; border-radius: 6px; padding: 6px 10px; font-size: 0.85rem; }
+.plain-list { list-style: none; padding-left: 0; }
+.design-review { border-left: 3px solid var(--accent, #6b8afd); margin-top: 12px; }
